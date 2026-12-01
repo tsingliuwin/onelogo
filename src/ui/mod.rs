@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod chat;
+pub mod files;
 pub mod painter;
 pub mod panels;
 pub mod view_transform;

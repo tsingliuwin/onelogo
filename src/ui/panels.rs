@@ -115,6 +115,15 @@ impl Workspace {
                 )
                 .child(div().w(px(10.0)))
                 .child(
+                    Button::new("tb-files")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Lucide::PanelLeft))
+                        .selected(self.show_files)
+                        .tooltip("显示 / 隐藏文件面板 (Ctrl+Shift+F)")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx))),
+                )
+                .child(
                     Button::new("tb-guides")
                         .ghost()
                         .small()
@@ -141,8 +150,10 @@ impl Workspace {
         )
     }
 
-    pub fn render_tool_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
+    /// Excalidraw 式悬浮工具栏：绝对定位在画布顶部正中。
+    pub fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, popover) = (theme.border, theme.popover);
         let tools: [(Tool, Lucide, &str); 6] = [
             (Tool::Select, Lucide::MousePointer2, "选择 / 点区域填色 (V)"),
             (Tool::Circle, Lucide::Circle, "画圆：从圆心拖出半径 (C)"),
@@ -151,21 +162,49 @@ impl Workspace {
             (Tool::Rect, Lucide::Square, "画矩形：拖出对角，Shift 为正方形 (R)"),
             (Tool::Pan, Lucide::Hand, "平移画布 (H)，也可按住空格或中键拖动"),
         ];
-        v_flex()
-            .size_full()
-            .items_center()
-            .py_2()
-            .gap_1()
-            .border_r_1()
-            .border_color(border)
-            .children(tools.into_iter().map(|(tool, icon, tip)| {
-                Button::new(tool.key())
-                    .ghost()
-                    .icon(Icon::new(icon))
-                    .selected(self.tool == tool)
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, window, cx| this.set_tool(tool, window, cx)))
-            }))
+        div()
+            .absolute()
+            .top(px(12.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .p(px(4.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(border)
+                    .bg(popover.opacity(0.94))
+                    .shadow_md()
+                    // 按下不传给画布（否则会落在工具栏下方开始填色/拖动）；
+                    // 抬起不拦截，否则在画布上开始的拖动无法在工具栏上方结束
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                    // 悬停在工具栏上时不要高亮它下方的区域
+                    .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                        if !this.is_dragging() {
+                            cx.stop_propagation();
+                            if this.hover_face.is_some() || this.hover_shape.is_some() {
+                                this.hover_face = None;
+                                this.hover_shape = None;
+                                this.mouse_doc = None;
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .children(tools.into_iter().map(|(tool, icon, tip)| {
+                        Button::new(tool.key())
+                            .ghost()
+                            .icon(Icon::new(icon))
+                            .selected(self.tool == tool)
+                            .tooltip(tip)
+                            .on_click(cx.listener(move |this, _, window, cx| this.set_tool(tool, window, cx)))
+                    })),
+            )
     }
 
     fn heading(&self, text: &str, cx: &App) -> impl IntoElement {

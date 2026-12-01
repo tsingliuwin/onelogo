@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme, Theme, ThemeMode, WindowExt};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use crate::geometry::{Pt, Vc};
 use crate::model::{samples, Command, Document, History, Outcome, ShapeGeom, ShapeId};
 use crate::ui::actions::*;
 use crate::ui::chat::ChatItem;
+use crate::ui::files::{AppState, FileItem};
 use crate::ui::painter::{paint_canvas, PaintOptions};
 use crate::ui::view_transform::CanvasView;
 
@@ -90,6 +92,12 @@ pub struct Workspace {
     pub dirty: bool,
     pub focus_handle: FocusHandle,
     pub canvas_focus: FocusHandle,
+    // ----- 文件目录面板 -----
+    pub show_files: bool,
+    pub folder: PathBuf,
+    pub files: Vec<FileItem>,
+    pub files_scroll: ScrollHandle,
+    pub app_state: AppState,
     // ----- Agent 对话 -----
     pub cfg: LlmConfig,
     pub cfg_path: Option<PathBuf>,
@@ -115,6 +123,16 @@ impl Focusable for Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (cfg, cfg_path) = LlmConfig::load();
+        let app_state = AppState::load();
+        let folder = app_state
+            .last_dir
+            .clone()
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(crate::model::files::default_dir);
+        let files = crate::model::files::list(&folder, crate::model::files::THUMB_SIZE)
+            .into_iter()
+            .map(crate::ui::files::to_item)
+            .collect();
         let chat_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("描述你想要的 logo，例如：用重叠圆阵设计一个咖啡品牌的极简标志，深蓝与金色")
         });
@@ -154,6 +172,11 @@ impl Workspace {
             dirty: false,
             focus_handle: cx.focus_handle(),
             canvas_focus: cx.focus_handle(),
+            show_files: app_state.show_files,
+            folder,
+            files,
+            files_scroll: ScrollHandle::new(),
+            app_state,
         }
     }
 
@@ -181,6 +204,10 @@ impl Workspace {
         self.sync_selection();
         cx.notify();
         result
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
     }
 
     pub(crate) fn sync_selection(&mut self) {
@@ -256,6 +283,7 @@ impl Workspace {
                 f32::from(bounds.size.width),
                 f32::from(bounds.size.height),
                 40.0,
+                96.0,
             );
             cx.notify();
         }
@@ -449,7 +477,7 @@ impl Workspace {
 
     pub(crate) fn fit_view(&mut self, _: &FitView, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = self.canvas_bounds {
-            self.view.fit(self.doc.bounds(), f32::from(b.size.width), f32::from(b.size.height), 40.0);
+            self.view.fit(self.doc.bounds(), f32::from(b.size.width), f32::from(b.size.height), 40.0, 96.0);
         }
         cx.notify();
     }
@@ -512,25 +540,7 @@ impl Workspace {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update_in(cx, move |ws, window, cx| {
-                match project::load(&path) {
-                    Ok(doc) => {
-                        ws.history.record(ws.doc.clone());
-                        ws.doc = doc;
-                        ws.file_path = Some(path.clone());
-                        ws.selection.clear();
-                        ws.hover_face = None;
-                        ws.dirty = false;
-                        ws.needs_fit = true;
-                        window.push_notification(
-                            Notification::success(format!("已打开 {}", path.display())),
-                            cx,
-                        );
-                    }
-                    Err(e) => window.push_notification(Notification::error(e), cx),
-                }
-                cx.notify();
-            });
+            let _ = this.update_in(cx, move |ws, window, cx| ws.open_path(&path, window, cx));
         })
         .detach();
     }
@@ -551,7 +561,7 @@ impl Workspace {
         .detach();
     }
 
-    fn write_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn write_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let mut path = path.to_path_buf();
         if path.extension().map(|e| e != "json").unwrap_or(true) {
             path.set_extension("easylogo.json");
@@ -560,6 +570,11 @@ impl Workspace {
             Ok(()) => {
                 self.file_path = Some(path.clone());
                 self.dirty = false;
+                // 文件面板跟着走到文件所在文件夹，并刷新缩略图
+                match path.parent() {
+                    Some(dir) => self.set_folder(dir.to_path_buf()),
+                    None => self.reload_folder(),
+                }
                 window.push_notification(
                     Notification::success(format!("已保存 {}", path.display())),
                     cx,
@@ -691,6 +706,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1.25, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(0.8, cx)))
             .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleFiles, window, cx| this.toggle_files(window, cx)))
             .child(self.render_title_bar(cx))
             .child(
                 div()
@@ -703,12 +719,14 @@ impl Render for Workspace {
                             .child(
                                 div().size_full().child(
                                 h_resizable("row")
-                                    .child(
-                                        resizable_panel()
-                                            .size(px(52.0))
-                                            .flex_none()
-                                            .child(self.render_tool_rail(cx)),
-                                    )
+                                    .when(self.show_files, |row| {
+                                        row.child(
+                                            resizable_panel()
+                                                .size(px(236.0))
+                                                .flex_none()
+                                                .child(self.render_files(cx)),
+                                        )
+                                    })
                                     .child(canvas.into_any_element())
                                     .child(
                                         resizable_panel()
@@ -770,6 +788,7 @@ impl Workspace {
             .key_context("Canvas")
             .track_focus(&canvas_focus)
             .occlude()
+            .relative()
             .size_full()
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -808,5 +827,7 @@ impl Workspace {
                 },
             )
             .size_full())
+            // Excalidraw 式悬浮工具栏：画布顶部正中
+            .child(self.render_toolbar(cx))
     }
 }

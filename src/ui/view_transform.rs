@@ -38,17 +38,18 @@ impl CanvasView {
         )
     }
 
-    /// 让文档区域在 vw×vh 的视口内居中并留出边距。
-    pub fn fit(&mut self, doc: Rect, vw: f32, vh: f32, margin: f32) {
-        let (vw, vh) = ((vw - 2.0 * margin) as f64, (vh - 2.0 * margin) as f64);
-        if vw <= 0.0 || vh <= 0.0 {
+    /// 让文档区域在 vw×vh 的视口内居中：四周留 `margin`，顶部留 `top_margin`
+    /// （画布顶部悬浮着工具栏，画板要避开它）。
+    pub fn fit(&mut self, doc: Rect, vw: f32, vh: f32, margin: f32, top_margin: f32) {
+        let (avail_w, avail_h) = ((vw - 2.0 * margin) as f64, (vh - margin - top_margin) as f64);
+        if avail_w <= 0.0 || avail_h <= 0.0 {
             return;
         }
-        let scale = (vw / doc.width().max(1e-9)).min(vh / doc.height().max(1e-9));
+        let scale = (avail_w / doc.width().max(1e-9)).min(avail_h / doc.height().max(1e-9));
         let c = doc.center();
         self.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
-        self.ox = vw as f64 / 2.0 - c.x * self.scale + margin as f64;
-        self.oy = vh as f64 / 2.0 - c.y * self.scale + margin as f64;
+        self.ox = avail_w / 2.0 - c.x * self.scale + margin as f64;
+        self.oy = avail_h / 2.0 - c.y * self.scale + top_margin as f64;
     }
 
     /// 以屏幕点 (sx, sy) 为锚缩放，该点下的文档内容保持不动。
@@ -92,7 +93,7 @@ mod tests {
     #[test]
     fn zoom_keeps_anchor_fixed() {
         let mut v = CanvasView::new();
-        v.fit(Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0), 800.0, 600.0, 20.0);
+        v.fit(Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0), 800.0, 600.0, 20.0, 20.0);
         let doc = v.to_doc(300.0, 200.0);
         v.zoom_at(1.5, 300.0, 200.0);
         let after = v.to_doc(300.0, 200.0);
@@ -104,10 +105,15 @@ mod tests {
     #[test]
     fn fit_centers_document() {
         let mut v = CanvasView::new();
-        v.fit(Rect::from_xywh(0.0, 0.0, 1000.0, 500.0), 800.0, 600.0, 20.0);
+        v.fit(Rect::from_xywh(0.0, 0.0, 1000.0, 500.0), 800.0, 600.0, 20.0, 20.0);
         let (sx, sy) = v.to_screen(Pt::new(500.0, 250.0));
         assert!((sx - 400.0).abs() < 1e-6 && (sy - 300.0).abs() < 1e-6);
         // 可用区域 760×560，宽度受限：scale = 760 / 1000
         assert!((v.scale - 0.76).abs() < 1e-9);
+        // 顶部留白更大时，画板在剩余区域内垂直居中：可用高度 680，scale 0.68
+        v.fit(Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0), 800.0, 800.0, 20.0, 100.0);
+        let (_, sy) = v.to_screen(Pt::new(500.0, 500.0));
+        assert!((sy - 440.0).abs() < 1e-6, "center of 100..780 band");
+        assert!((v.scale - 0.68).abs() < 1e-9);
     }
 }

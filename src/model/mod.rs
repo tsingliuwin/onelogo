@@ -2,6 +2,7 @@
 
 pub mod command;
 pub mod document;
+pub mod files;
 pub mod history;
 pub mod samples;
 pub mod shapes;
