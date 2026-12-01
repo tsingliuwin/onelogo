@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme, Theme, ThemeMode, WindowExt};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -482,7 +481,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn zoom(&mut self, factor: f64, cx: &mut Context<Self>) {
+    pub(crate) fn zoom(&mut self, factor: f64, cx: &mut Context<Self>) {
         if let Some(b) = self.canvas_bounds {
             self.view.zoom_at(factor, f32::from(b.size.width) / 2.0, f32::from(b.size.height) / 2.0);
         }
@@ -719,14 +718,16 @@ impl Render for Workspace {
                             .child(
                                 div().size_full().child(
                                 h_resizable("row")
-                                    .when(self.show_files, |row| {
-                                        row.child(
-                                            resizable_panel()
-                                                .size(px(236.0))
-                                                .flex_none()
-                                                .child(self.render_files(cx)),
-                                        )
-                                    })
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(236.0))
+                                            .flex_none()
+                                            // 条件增删子面板会让分组内部的面板槽位错位，
+                                            // 布局炸开（检查器占满整个窗口）；
+                                            // 用面板自带的 visible 开关，槽位保持不变
+                                            .visible(self.show_files)
+                                            .child(self.render_files(cx)),
+                                    )
                                     .child(canvas.into_any_element())
                                     .child(
                                         resizable_panel()
@@ -829,5 +830,7 @@ impl Workspace {
             .size_full())
             // Excalidraw 式悬浮工具栏：画布顶部正中
             .child(self.render_toolbar(cx))
+            // 缩放悬浮条：画布右下角
+            .child(self.render_zoom_bar(cx))
     }
 }

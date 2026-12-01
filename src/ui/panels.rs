@@ -5,6 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -74,14 +75,6 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.open_document(window, cx))),
                 )
                 .child(
-                    Button::new("tb-save")
-                        .ghost()
-                        .small()
-                        .label("保存")
-                        .tooltip("保存项目 (Ctrl+S)")
-                        .on_click(cx.listener(|this, _, window, cx| this.save_document(window, cx))),
-                )
-                .child(
                     Button::new("tb-export")
                         .ghost()
                         .small()
@@ -93,64 +86,27 @@ impl Workspace {
                                 .separator()
                                 .menu("复制 SVG 到剪贴板", Box::new(CopySvg))
                         }),
-                )
-                .child(div().w(px(10.0)))
-                .child(
-                    Button::new("tb-undo")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(Lucide::Undo2))
-                        .tooltip("撤销 (Ctrl+Z)")
-                        .disabled(!self.history.can_undo())
-                        .on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))),
-                )
-                .child(
-                    Button::new("tb-redo")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(Lucide::Redo2))
-                        .tooltip("重做 (Ctrl+Shift+Z)")
-                        .disabled(!self.history.can_redo())
-                        .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))),
-                )
-                .child(div().w(px(10.0)))
-                .child(
-                    Button::new("tb-files")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(Lucide::PanelLeft))
-                        .selected(self.show_files)
-                        .tooltip("显示 / 隐藏文件面板 (Ctrl+Shift+F)")
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx))),
-                )
-                .child(
-                    Button::new("tb-guides")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(if self.show_guides { Lucide::Eye } else { Lucide::EyeOff }))
-                        .tooltip("显示 / 隐藏构建辅助线 (Ctrl+Shift+G)")
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_guides(&ToggleGuides, window, cx))),
-                )
-                .child(
-                    Button::new("tb-fit")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(Lucide::Maximize))
-                        .tooltip("适配画板 (Ctrl+0)")
-                        .on_click(cx.listener(|this, _, window, cx| this.fit_view(&FitView, window, cx))),
-                )
-                .child(
-                    Button::new("tb-theme")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(if dark { Lucide::Sun } else { Lucide::Moon }))
-                        .tooltip("切换明暗主题 (Ctrl+Shift+M)")
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
                 ),
-        )
+            )
+            // 标题栏内容区是 justify_between：第二个孩子贴右侧，正好落在
+            // 窗口控制按钮（最小化）的前面
+            .child(
+                h_flex()
+                    .items_center()
+                    .pr(px(4.0))
+                    .child(
+                        Button::new("tb-theme")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(if dark { Lucide::Sun } else { Lucide::Moon }))
+                            .tooltip("切换明暗主题 (Ctrl+Shift+M)")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
+                    ),
+            )
     }
 
     /// Excalidraw 式悬浮工具栏：绝对定位在画布顶部正中。
+    /// 分组（竖线分隔）：目录面板开关 | 绘制工具 | 保存/撤销/重做/辅助线。
     pub fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, popover) = (theme.border, theme.popover);
@@ -196,6 +152,17 @@ impl Workspace {
                             }
                         }
                     }))
+                    // 最左：目录面板开关
+                    .child(
+                        Button::new("tb-files")
+                            .ghost()
+                            .icon(Icon::new(Lucide::PanelLeft))
+                            .selected(self.show_files)
+                            .tooltip("显示 / 隐藏文件面板 (Ctrl+Shift+F)")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx))),
+                    )
+                    .child(Separator::vertical().h(px(16.0)).mx(px(2.0)))
+                    // 绘制工具
                     .children(tools.into_iter().map(|(tool, icon, tip)| {
                         Button::new(tool.key())
                             .ghost()
@@ -203,7 +170,109 @@ impl Workspace {
                             .selected(self.tool == tool)
                             .tooltip(tip)
                             .on_click(cx.listener(move |this, _, window, cx| this.set_tool(tool, window, cx)))
-                    })),
+                    }))
+                    .child(Separator::vertical().h(px(16.0)).mx(px(2.0)))
+                    // 文档操作：保存 / 撤销 / 重做 / 辅助线
+                    .child(
+                        Button::new("tb-save")
+                            .ghost()
+                            .icon(Icon::new(Lucide::Save))
+                            .tooltip("保存项目 (Ctrl+S)")
+                            .on_click(cx.listener(|this, _, window, cx| this.save_document(window, cx))),
+                    )
+                    .child(
+                        Button::new("tb-undo")
+                            .ghost()
+                            .icon(Icon::new(Lucide::Undo2))
+                            .tooltip("撤销 (Ctrl+Z)")
+                            .disabled(!self.history.can_undo())
+                            .on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))),
+                    )
+                    .child(
+                        Button::new("tb-redo")
+                            .ghost()
+                            .icon(Icon::new(Lucide::Redo2))
+                            .tooltip("重做 (Ctrl+Shift+Z)")
+                            .disabled(!self.history.can_redo())
+                            .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))),
+                    )
+                    .child(
+                        Button::new("tb-guides")
+                            .ghost()
+                            .icon(Icon::new(if self.show_guides { Lucide::Eye } else { Lucide::EyeOff }))
+                            .tooltip("显示 / 隐藏构建辅助线 (Ctrl+Shift+G)")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_guides(&ToggleGuides, window, cx))),
+                    ),
+            )
+    }
+
+    /// 画布右下角的悬浮缩放条：缩小 / 比例（点击回 100%）/ 放大 / 适配画板。
+    pub fn render_zoom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, popover) = (theme.border, theme.popover);
+        let ratio = format!("{:.0}%", self.view.scale * 100.0);
+        // 点击比例数字：以画布中心为锚缩放回 100%
+        let reset = 1.0 / self.view.scale.max(1e-9);
+        div()
+            .absolute()
+            .bottom(px(12.0))
+            .right(px(12.0))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .p(px(4.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(border)
+                    .bg(popover.opacity(0.94))
+                    .shadow_md()
+                    // 事件处理与顶部工具栏一致：按下不漏到画布，抬起不拦截
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                        if !this.is_dragging() {
+                            cx.stop_propagation();
+                            if this.hover_face.is_some() || this.hover_shape.is_some() {
+                                this.hover_face = None;
+                                this.hover_shape = None;
+                                this.mouse_doc = None;
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .child(
+                        Button::new("zoom-out")
+                            .ghost()
+                            .icon(Icon::new(Lucide::ZoomOut))
+                            .tooltip("缩小 (Ctrl+-)")
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom(0.8, cx))),
+                    )
+                    .child(
+                        Button::new("zoom-ratio")
+                            .ghost()
+                            .small()
+                            .min_w(px(48.0))
+                            .label(ratio)
+                            .tooltip("点击重置为 100%")
+                            .on_click(cx.listener(move |this, _, _, cx| this.zoom(reset, cx))),
+                    )
+                    .child(
+                        Button::new("zoom-in")
+                            .ghost()
+                            .icon(Icon::new(Lucide::ZoomIn))
+                            .tooltip("放大 (Ctrl+=)")
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom(1.25, cx))),
+                    )
+                    .child(Separator::vertical().h(px(16.0)).mx(px(2.0)))
+                    .child(
+                        Button::new("zoom-fit")
+                            .ghost()
+                            .icon(Icon::new(Lucide::Maximize))
+                            .tooltip("适配画板 (Ctrl+0)")
+                            .on_click(cx.listener(|this, _, window, cx| this.fit_view(&FitView, window, cx))),
+                    ),
             )
     }
 
