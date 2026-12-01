@@ -3,6 +3,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -273,54 +274,23 @@ impl Workspace {
         let (border, muted, bg) = (theme.border, theme.muted_foreground, theme.background);
         let ws_count = self.trees.len();
 
-        let header = h_flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(border)
-            .child(
-                div()
-                    .id("files-dir-label")
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_ellipsis()
-                    .child(format!("工作区（{ws_count}）")),
-            )
-            .child(
-                Button::new("files-refresh")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::RotateCw))
-                    .tooltip("刷新")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reload_folders();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("files-open-dir")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::FolderOpen))
-                    .tooltip("添加工作区：选择一个文件夹")
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
-            );
-
+        // 没有顶部工具条：工作区行的右键菜单承担 新建/删除/刷新
         let body = if ws_count == 0 {
             v_flex()
                 .p_3()
                 .gap_2()
-                .child(div().text_xs().text_color(muted).child("还没有工作区。"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("还没有工作区：右击空白处或点下面按钮新建。"),
+                )
                 .child(
                     Button::new("files-add-ws")
                         .outline()
                         .xsmall()
-                        .icon(Icon::new(Lucide::FolderOpen))
-                        .label("添加工作区")
+                        .icon(Icon::new(Lucide::FolderPlus))
+                        .label("新建工作区")
                         .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
                 )
                 .into_any_element()
@@ -349,11 +319,10 @@ impl Workspace {
             .bg(bg)
             .border_r_1()
             .border_color(border)
-            .child(header)
             .child(body)
     }
 
-    /// 一个工作区的根行（可折叠、可移除）+ 展开时的树。
+    /// 一个工作区的根行（点击折叠/展开，右键菜单 新建/删除/刷新）+ 展开时的树。
     fn render_ws_root(&self, idx: usize, tree: &WsTree, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let list_hover = theme.list_hover;
@@ -362,7 +331,9 @@ impl Workspace {
         let label = files::dir_label(&root);
         let full = root.display().to_string();
         let toggle_dir = root.clone();
-        let remove_dir = root.clone();
+        // 右键菜单通过实体句柄回写工作区状态（构造器闭包是 Fn，各项在内部各自克隆）
+        let entity = cx.entity();
+        let menu_root = root.clone();
         let row = h_flex()
             .id(SharedString::from(format!("ws:{idx}")))
             .items_center()
@@ -395,18 +366,41 @@ impl Workspace {
                     })
                     .child(label),
             )
-            .child(
-                Button::new(SharedString::from(format!("wsrm:{idx}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::X))
-                    .tooltip("从面板移除这个工作区（不删除文件）")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.remove_workspace(remove_dir.clone());
-                        cx.notify();
-                        cx.stop_propagation();
-                    })),
-            );
+            // 右键菜单：新建工作区 / 刷新 / 删除工作区（删除只从面板移除，不动文件）
+            .context_menu(move |menu, _window, _cx| {
+                let add_entity = entity.clone();
+                let refresh_entity = entity.clone();
+                let remove_entity = entity.clone();
+                let remove_root = menu_root.clone();
+                menu.item(
+                    PopupMenuItem::new("新建工作区")
+                        .icon(Icon::new(Lucide::FolderPlus))
+                        .on_click(move |_, window, cx| {
+                            add_entity.update(cx, |ws, cx| ws.choose_folder(window, cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("刷新")
+                        .icon(Icon::new(Lucide::RotateCw))
+                        .on_click(move |_, _, cx| {
+                            refresh_entity.update(cx, |ws, cx| {
+                                ws.reload_folders();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("删除工作区")
+                        .icon(Icon::new(Lucide::FolderMinus))
+                        .on_click(move |_, _, cx| {
+                            remove_entity.update(cx, |ws, cx| {
+                                ws.remove_workspace(remove_root.clone());
+                                cx.notify();
+                            });
+                        }),
+                )
+            });
         if expanded {
             let mut out = vec![row.into_any_element()];
             out.extend(self.render_tree(idx, &tree.items, 1, cx));
