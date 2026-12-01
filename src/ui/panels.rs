@@ -66,27 +66,14 @@ impl Workspace {
                         .tooltip("新建画板 (Ctrl+N)")
                         .on_click(cx.listener(|this, _, window, cx| this.new_document(window, cx))),
                 )
-                .child(
-                    Button::new("tb-open")
-                        .ghost()
-                        .small()
-                        .label("打开")
-                        .tooltip("打开项目 (Ctrl+O)")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_document(window, cx))),
-                )
-                .child(
-                    Button::new("tb-export")
-                        .ghost()
-                        .small()
-                        .label("导出")
-                        .dropdown_caret(true)
-                        .dropdown_menu(|menu, _window, _cx| {
-                            menu.menu("导出 SVG（精确圆弧）", Box::new(ExportSvg))
-                                .menu("导出 PNG（2048px）", Box::new(ExportPng))
-                                .separator()
-                                .menu("复制 SVG 到剪贴板", Box::new(CopySvg))
-                        }),
-                ),
+                    .child(
+                        Button::new("tb-open")
+                            .ghost()
+                            .small()
+                            .label("打开")
+                            .tooltip("打开项目 (Ctrl+O)")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_document(window, cx))),
+                    ),
             )
             // 标题栏内容区是 justify_between：第二个孩子贴右侧，正好落在
             // 窗口控制按钮（最小化）的前面
@@ -172,13 +159,25 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, window, cx| this.set_tool(tool, window, cx)))
                     }))
                     .child(Separator::vertical().h(px(16.0)).mx(px(2.0)))
-                    // 文档操作：保存 / 撤销 / 重做 / 辅助线
+                    // 文档操作：保存 / 导出 / 撤销 / 重做 / 辅助线
                     .child(
                         Button::new("tb-save")
                             .ghost()
                             .icon(Icon::new(Lucide::Save))
                             .tooltip("保存项目 (Ctrl+S)")
                             .on_click(cx.listener(|this, _, window, cx| this.save_document(window, cx))),
+                    )
+                    .child(
+                        Button::new("tb-export")
+                            .ghost()
+                            .icon(Icon::new(Lucide::Download))
+                            .tooltip("导出：SVG / PNG / 复制 SVG")
+                            .dropdown_menu(|menu, _window, _cx| {
+                                menu.menu("导出 SVG（精确圆弧）", Box::new(ExportSvg))
+                                    .menu("导出 PNG（2048px）", Box::new(ExportPng))
+                                    .separator()
+                                    .menu("复制 SVG 到剪贴板", Box::new(CopySvg))
+                            }),
                     )
                     .child(
                         Button::new("tb-undo")
