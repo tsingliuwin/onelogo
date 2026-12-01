@@ -17,7 +17,7 @@ use crate::geometry::{Pt, Vc};
 use crate::model::{samples, Command, Document, History, Outcome, ShapeGeom, ShapeId};
 use crate::ui::actions::*;
 use crate::ui::chat::ChatItem;
-use crate::ui::files::{AppState, TreeItem};
+use crate::ui::files::AppState;
 use crate::ui::painter::{paint_canvas, PaintOptions};
 use crate::ui::view_transform::CanvasView;
 use std::collections::HashSet;
@@ -94,8 +94,8 @@ pub struct Workspace {
     pub canvas_focus: FocusHandle,
     // ----- 文件目录面板 -----
     pub show_files: bool,
-    pub folder: PathBuf,
-    pub files: Vec<TreeItem>,
+    /// 并排展示的工作区（根目录 + 各自的树）；列表本体在 app_state.workspaces。
+    pub trees: Vec<crate::ui::files::WsTree>,
     /// 展开的文件夹（路径集合）；没在集合里的文件夹默认折叠。
     pub expanded: HashSet<PathBuf>,
     pub files_scroll: ScrollHandle,
@@ -131,15 +131,19 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (cfg, cfg_path) = LlmConfig::load();
         let app_state = AppState::load();
-        let folder = app_state
-            .last_dir
-            .clone()
-            .filter(|d| d.is_dir())
-            .unwrap_or_else(crate::model::files::default_dir);
-        let files = crate::ui::files::to_tree(crate::model::files::list_tree(
-            &folder,
-            crate::model::files::THUMB_SIZE,
-        ));
+        // 工作区根默认全部展开
+        let expanded: HashSet<PathBuf> = app_state.workspaces.iter().cloned().collect();
+        let trees = app_state
+            .workspaces
+            .iter()
+            .map(|root| crate::ui::files::WsTree {
+                root: root.clone(),
+                items: crate::ui::files::to_tree(crate::model::files::list_tree(
+                    root,
+                    crate::model::files::THUMB_SIZE,
+                )),
+            })
+            .collect();
         let chat_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("描述你想要的 logo，例如：用重叠圆阵设计一个咖啡品牌的极简标志，深蓝与金色")
         });
@@ -180,9 +184,8 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             canvas_focus: cx.focus_handle(),
             show_files: app_state.show_files,
-            folder,
-            files,
-            expanded: HashSet::new(),
+            trees,
+            expanded,
             files_scroll: ScrollHandle::new(),
             app_state,
             draft_dir: None,
@@ -587,14 +590,14 @@ impl Workspace {
                 self.file_path = Some(path.clone());
                 self.dirty = false;
                 self.draft_dir = None; // 落盘后就是真实文件，不再是草稿
-                // 文件在当前浏览的树里：展开祖先并刷新；在树外：浏览根跟过去
+                // 文件在某个工作区里：展开祖先并刷新；不在任何工作区：把所在文件夹加为新工作区
                 match path.parent() {
-                    Some(dir) if dir.strip_prefix(&self.folder).is_ok() => {
+                    Some(dir) if self.in_workspace(dir) => {
                         self.expand_to(&path);
-                        self.reload_folder();
+                        self.reload_folders();
                     }
-                    Some(dir) => self.set_folder(dir.to_path_buf()),
-                    None => self.reload_folder(),
+                    Some(dir) => self.add_workspace(dir.to_path_buf()),
+                    None => self.reload_folders(),
                 }
                 window.push_notification(
                     Notification::success(format!("已保存 {}", path.display())),
