@@ -1,4 +1,4 @@
-# EasyLogo
+# OneLogo
 
 用「古法构图」设计 logo 的桌面工具：在画板上画圆、直线、正多边形、矩形等**构建图形**，
 它们的交错自动把画板切分成许多**区域**，点选区域填色就得到一个几何 logo。
@@ -25,16 +25,16 @@ cargo test       # 33 个测试：几何性质、文档模型、文件扫描、A
   文件面板开关 ·|· 选择 / 圆 / 直线 / 正多边形 / 矩形 / 平移 ·|· 保存 / 导出（SVG / PNG / 复制 SVG）/ 撤销 / 重做 / 辅助线开关。
 - **右下角缩放条**：画布右下角悬浮，缩小 / 缩放比例（点击回到 100%）/ 放大 / 适配画板。
 - **左侧文件目录树（多工作区）**：并排展示多个工作区，每个工作区是一个可折叠的顶级节点，
-  右侧的 × 只从面板移除（不删除文件）；递归展示文件夹与 `*.easylogo.json`（最多 3 层，
+  右侧的 × 只从面板移除（不删除文件）；递归展示文件夹与 `*.onelogo.json`（最多 3 层，
   空文件夹也显示，隐藏与 node_modules/target 跳过），文件带缩略图和修改时间，点击即打开；
   正在编辑的文件会自动展开到可见。右上角文件夹图标**添加工作区**；
   打开/保存不在任何工作区里的文件时，所在文件夹自动加为新工作区。全部记忆在本地。
   文件夹行右侧的「+」**新建 logo**：直接开一张空白草稿画布，不落盘——
   没发对话就切换走，草稿自动消失（不进撤销栈）；在聊天里发出第一句话时才落成文件，
-  文件名取自你的描述（如「设计一个茶饮品牌标志」→ `设计一个茶饮品牌标志.easylogo.json`），
+  文件名取自你的描述（如「设计一个茶饮品牌标志」→ `设计一个茶饮品牌标志.onelogo.json`），
   之后 Agent 每改完一回自动写回。
-  工具栏最左侧的面板按钮或 `Ctrl+Shift+F` 开关。默认工作区是「文档\easylogo」，
-  列表记忆在 `%APPDATA%\easylogo\state.json`。
+  工具栏最左侧的面板按钮或 `Ctrl+Shift+F` 开关。默认工作区是「文档\onelogo」，
+  列表记忆在 `%APPDATA%\onelogo\state.json`。
 - **右侧检查器**：调色板、辅助线开关、构图模板、构建图形列表、选中图形操作。
 - **标题栏**：新建 / 打开；主题切换按钮在最右侧（最小化图标前面）。
 - **底部 Agent 面板**。
@@ -61,18 +61,18 @@ cargo test       # 33 个测试：几何性质、文档模型、文件扫描、A
 
 工具栏「导出」按钮或快捷键：`Ctrl+Shift+E` 导出 **SVG**（圆弧是精确的 `A` 命令，不是贝塞尔近似；
 同色区域合并为一条 `path`）、`Ctrl+Shift+P` 导出 **PNG**（2048 px）、`Ctrl+Shift+C` 复制 SVG 到剪贴板。
-`Ctrl+S` / `Ctrl+O` 保存 / 打开项目文件 `*.easylogo.json`。
+`Ctrl+S` / `Ctrl+O` 保存 / 打开项目文件 `*.onelogo.json`。
 
 命令行（无界面导出）：
 
 ```bash
-easylogo --svg 项目.easylogo.json logo.svg
-easylogo --png 项目.easylogo.json logo.png 1024
+onelogo --svg 项目.onelogo.json logo.svg
+onelogo --png 项目.onelogo.json logo.png 1024
 ```
 
 ### Agent 对话
 
-首次启动会在 `%APPDATA%\easylogo\config.toml` 生成配置模板，填入 `api_key` 后重启即可：
+首次启动会在 `%APPDATA%\onelogo\config.toml` 生成配置模板，填入 `api_key` 后重启即可：
 
 ```toml
 base_url = "https://open.bigmodel.cn/api/paas/v4"   # 智谱通用接口（按量计费）
@@ -84,7 +84,7 @@ temperature = 0.6
 
 - 任何 **OpenAI 兼容**的 function calling 接口都可以：改 `base_url` 与 `model`。
 - 智谱 Coding Plan 用户请改用套餐端点 `https://open.bigmodel.cn/api/coding/paas/v4`（是否允许用于非编程场景请自行确认套餐条款）。
-- 环境变量 `EASYLOGO_API_KEY` / `EASYLOGO_BASE_URL` / `EASYLOGO_MODEL` 优先于文件。
+- 环境变量 `ONELOGO_API_KEY` / `ONELOGO_BASE_URL` / `ONELOGO_MODEL` 优先于文件。
 
 在底部面板输入需求（Enter 发送）。如果当前画布是文件夹里「新建 logo」开的草稿，
 发出第一句话时会自动落成文件并用你的描述命名，Agent 每改完一回自动写回。
@@ -94,7 +94,7 @@ set_fill_color / set_background`、`move_shape / rotate_shape / scale_shape / re
 `preview`（ASCII 预览自检）、`clear`。所有工具走与手动操作相同的命令层：整个回合是一步撤销，可随时「停止」。
 
 没有 API key 也想联调面板：`python scripts/fake_llm.py` 起一个按脚本返回工具调用的本地假模型服务，
-然后 `EASYLOGO_BASE_URL=http://127.0.0.1:18765/v4 EASYLOGO_API_KEY=x cargo run`。
+然后 `ONELOGO_BASE_URL=http://127.0.0.1:18765/v4 ONELOGO_API_KEY=x cargo run`。
 
 ## 架构
 

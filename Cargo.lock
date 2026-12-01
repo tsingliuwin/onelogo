@@ -1449,22 +1449,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "easylogo"
-version = "0.1.0"
-dependencies = [
- "dirs 7.0.0",
- "futures",
- "gpui-kit",
- "image",
- "serde",
- "serde_json",
- "time",
- "tiny-skia",
- "toml 1.2.3+spec-1.1.0",
- "ureq",
-]
-
-[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4853,6 +4837,22 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "onelogo"
+version = "0.1.0"
+dependencies = [
+ "dirs 7.0.0",
+ "futures",
+ "gpui-kit",
+ "image",
+ "serde",
+ "serde_json",
+ "time",
+ "tiny-skia",
+ "toml 1.2.3+spec-1.1.0",
+ "ureq",
+]
 
 [[package]]
 name = "oo7"

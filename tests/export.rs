@@ -1,8 +1,8 @@
-use easylogo::export::{document_png, document_svg, project, svg};
-use easylogo::model::samples;
+use onelogo::export::{document_png, document_svg, project, svg};
+use onelogo::model::samples;
 
 fn tmp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("easylogo-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("onelogo-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
 }
@@ -30,7 +30,7 @@ fn svg_uses_exact_arcs_and_groups_by_color() {
         &svg::SvgOptions {
             background: doc.artboard.background,
             guides: Some(doc.guide_paths()),
-            guide_color: easylogo::color::Rgb::new(0x9A_A0_A6),
+            guide_color: onelogo::color::Rgb::new(0x9A_A0_A6),
         },
     );
     assert!(with_guides.contains("<g id=\"guides\""));
@@ -51,15 +51,15 @@ fn png_renders_at_requested_width() {
 #[test]
 fn project_file_roundtrip_and_cli_export() {
     let doc = samples::mandala();
-    let path = tmp("sample.easylogo.json");
+    let path = tmp("sample.onelogo.json");
     project::save(&doc, &path).unwrap();
     let back = project::load(&path).unwrap();
     assert_eq!(back.shapes, doc.shapes);
     assert_eq!(back.filled_face_count(), doc.filled_face_count());
-    assert!(project::load(&tmp("missing.easylogo.json")).is_err());
+    assert!(project::load(&tmp("missing.onelogo.json")).is_err());
 
     // 命令行导出
-    let exe = env!("CARGO_BIN_EXE_easylogo");
+    let exe = env!("CARGO_BIN_EXE_onelogo");
     let svg_out = tmp("sample.svg");
     let png_out = tmp("sample.png");
     let ok = std::process::Command::new(exe)

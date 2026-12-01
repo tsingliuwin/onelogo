@@ -58,7 +58,7 @@ impl Workspace {
             let path = self.cfg_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
             window.push_notification(
                 gpui_kit::component::notification::Notification::error(format!(
-                    "尚未配置模型接口：请在 {path} 中填写 api_key（或设置环境变量 EASYLOGO_API_KEY）后重启应用。"
+                    "尚未配置模型接口：请在 {path} 中填写 api_key（或设置环境变量 ONELOGO_API_KEY）后重启应用。"
                 )),
                 cx,
             );
@@ -288,7 +288,7 @@ impl Workspace {
                     .text_xs()
                     .text_color(theme.warning)
                     .child(Icon::new(Lucide::TriangleAlert).xsmall())
-                    .child(format!("尚未配置模型接口：在 {path} 填写 api_key（或设置环境变量 EASYLOGO_API_KEY）后重启应用。"))
+                    .child(format!("尚未配置模型接口：在 {path} 填写 api_key（或设置环境变量 ONELOGO_API_KEY）后重启应用。"))
                     .child(
                         Button::new("chat-open-cfg")
                             .ghost()

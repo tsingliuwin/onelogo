@@ -1,8 +1,8 @@
-use easylogo::agent::config::LlmConfig;
-use easylogo::agent::llm::{self, LlmEvent, Message, ToolCall};
-use easylogo::agent::session::{self, AgentEvent, TurnInput};
-use easylogo::agent::tools;
-use easylogo::model::{Document, ShapeKind};
+use onelogo::agent::config::LlmConfig;
+use onelogo::agent::llm::{self, LlmEvent, Message, ToolCall};
+use onelogo::agent::session::{self, AgentEvent, TurnInput};
+use onelogo::agent::tools;
+use onelogo::model::{Document, ShapeKind};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 
@@ -64,7 +64,7 @@ fn scripted(script: Vec<Vec<LlmEvent>>) -> impl Fn(&LlmConfig, &[Message], &Valu
 }
 
 fn tool_round(calls: Vec<ToolCall>) -> Vec<LlmEvent> {
-    vec![LlmEvent::Done(easylogo::agent::llm::AssistantTurn { text: String::new(), tool_calls: calls })]
+    vec![LlmEvent::Done(onelogo::agent::llm::AssistantTurn { text: String::new(), tool_calls: calls })]
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn turn_executes_tools_and_fills_region() {
         tool_round(vec![ToolCall::new("c3", "fill_region", r##"{"x":512,"y":512,"color":"#1F6FEB"}"##)]),
         vec![
             LlmEvent::Delta("完成".into()),
-            LlmEvent::Done(easylogo::agent::llm::AssistantTurn { text: "完成".into(), tool_calls: vec![] }),
+            LlmEvent::Done(onelogo::agent::llm::AssistantTurn { text: "完成".into(), tool_calls: vec![] }),
         ],
     ];
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -141,7 +141,7 @@ fn tools_cover_the_workflow() {
     // 取一个被两个圆覆盖的"花瓣"区域，它有对称副本可供 fill_similar
     let first = regions["regions"].as_array().unwrap().iter().find(|r| r["depth"] == 2).expect("depth-2 region");
     let (x, y) = (first["x"].as_f64().unwrap(), first["y"].as_f64().unwrap());
-    assert!(doc.face_at(easylogo::geometry::Pt::new(x, y)).is_some(), "representative point must be inside a region");
+    assert!(doc.face_at(onelogo::geometry::Pt::new(x, y)).is_some(), "representative point must be inside a region");
 
     let filled = tools::execute(&mut doc, &call("fill_region", json!({"x":x,"y":y,"color":"navy"}))).unwrap();
     assert_eq!(filled["color"], "#1E2A3A");

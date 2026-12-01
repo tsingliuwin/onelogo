@@ -1,5 +1,5 @@
 [package]
-name = "easylogo"
+name = "onelogo"
 version = "0.1.0"
 edition = "2024"
 description = "Geometric-construction logo design tool with an AI agent (Rust + GPUI Kit)"

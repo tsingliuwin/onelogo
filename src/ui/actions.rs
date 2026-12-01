@@ -4,7 +4,7 @@
 use gpui_kit::{KeyBinding, *};
 
 actions!(
-    easylogo,
+    onelogo,
     [
         Undo,
         Redo,

@@ -55,7 +55,7 @@ impl Workspace {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("EasyLogo"),
+                        .child("OneLogo"),
                 )
                 .child(
                     div()

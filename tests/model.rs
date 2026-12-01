@@ -1,9 +1,9 @@
-use easylogo::color::Rgb;
-use easylogo::geometry::{Pt, Vc};
+use onelogo::color::Rgb;
+use onelogo::geometry::{Pt, Vc};
 
-use easylogo::model::samples;
-use easylogo::model::templates::Pattern;
-use easylogo::model::{Command, Document, History, ShapeGeom, ShapeKind};
+use onelogo::model::samples;
+use onelogo::model::templates::Pattern;
+use onelogo::model::{Command, Document, History, ShapeGeom, ShapeKind};
 
 fn board() -> Document {
     Document::new(Default::default())
@@ -28,7 +28,7 @@ fn toggle_fill_and_undo() {
             color: Rgb::new(0xFF_00_00),
         })
         .unwrap();
-    assert!(matches!(out, easylogo::model::Outcome::Filled(true)));
+    assert!(matches!(out, onelogo::model::Outcome::Filled(true)));
     assert_eq!(doc.filled_face_count(), 1);
     assert_eq!(doc.fill_color_of_face(doc.face_at(c(500.0, 480.0)).unwrap()), Some(Rgb::new(0xFF_00_00)));
 
@@ -101,7 +101,7 @@ fn fill_similar_covers_symmetric_twins() {
         })
         .unwrap();
     match out {
-        easylogo::model::Outcome::FilledFaces(n) => assert!(n > 1, "filled {n} similar faces"),
+        onelogo::model::Outcome::FilledFaces(n) => assert!(n > 1, "filled {n} similar faces"),
         other => panic!("unexpected outcome {other:?}"),
     }
     assert!(doc.filled_face_count() > 1);
@@ -141,7 +141,7 @@ fn roundtrip(doc: &Document) {
 
 #[test]
 fn templates_generate_expected_counts() {
-    let b = easylogo::geometry::Rect::from_xywh(0.0, 0.0, 1024.0, 1024.0);
+    let b = onelogo::geometry::Rect::from_xywh(0.0, 0.0, 1024.0, 1024.0);
     assert_eq!(Pattern::OverlappingCircles { c: c(500.0, 500.0), r: 100.0, cols: 3, rows: 3 }.generate(b).len(), 9);
     assert_eq!(Pattern::Concentric { c: c(512.0, 512.0), r: 300.0, count: 4, ratio: 0.618 }.generate(b).len(), 4);
     assert_eq!(Pattern::SquareGrid { cols: 4, rows: 4 }.generate(b).len(), 6);
@@ -151,7 +151,7 @@ fn templates_generate_expected_counts() {
     for w in g.windows(2) {
         if let (ShapeGeom::Circle { c: c0, r: r0 }, ShapeGeom::Circle { c: c1, r: r1 }) = (&w[0], &w[1]) {
             assert!((c0.dist(*c1) - (r0 - r1)).abs() < 1e-9, "internally tangent");
-            assert!((r0 / r1 - easylogo::model::templates::PHI).abs() < 1e-9);
+            assert!((r0 / r1 - onelogo::model::templates::PHI).abs() < 1e-9);
         } else {
             panic!("expected circles");
         }

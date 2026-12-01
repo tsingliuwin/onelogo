@@ -1,4 +1,4 @@
-use easylogo::geometry::{Arrangement, Boundary, Curve, Pt, Rect};
+use onelogo::geometry::{Arrangement, Boundary, Curve, Pt, Rect};
 
 fn board() -> Rect {
     Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0)

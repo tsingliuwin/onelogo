@@ -1,4 +1,4 @@
-//! EasyLogo 库：几何核心、文档模型、导出与 Agent。UI 在 `ui` 模块（依赖 GPUI）。
+//! OneLogo 库：几何核心、文档模型、导出与 Agent。UI 在 `ui` 模块（依赖 GPUI）。
 
 pub mod agent;
 pub mod color;

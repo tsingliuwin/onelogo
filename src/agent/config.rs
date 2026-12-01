@@ -1,4 +1,4 @@
-//! 模型接口配置：`<配置目录>/easylogo/config.toml`，首次运行自动生成模板；环境变量可覆盖。
+//! 模型接口配置：`<配置目录>/onelogo/config.toml`，首次运行自动生成模板；环境变量可覆盖。
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -29,15 +29,15 @@ impl Default for LlmConfig {
 
 impl LlmConfig {
     pub fn config_dir() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("easylogo"))
+        dirs::config_dir().map(|d| d.join("onelogo"))
     }
 
     pub fn config_path() -> Option<PathBuf> {
         Self::config_dir().map(|d| d.join("config.toml"))
     }
 
-    /// 读取配置；文件不存在时写出模板。环境变量 `EASYLOGO_API_KEY` / `EASYLOGO_BASE_URL` /
-    /// `EASYLOGO_MODEL` 优先于文件。
+    /// 读取配置；文件不存在时写出模板。环境变量 `ONELOGO_API_KEY` / `ONELOGO_BASE_URL` /
+    /// `ONELOGO_MODEL` 优先于文件。
     pub fn load() -> (LlmConfig, Option<PathBuf>) {
         let path = Self::config_path();
         let mut cfg = match path.as_deref().map(|p| Self::read(p)) {
@@ -45,27 +45,27 @@ impl LlmConfig {
             Some(Ok(None)) | None => {
                 if let Some(p) = path.as_deref() {
                     if let Err(e) = Self::write_template(p) {
-                        eprintln!("easylogo: 写入配置模板失败：{e}");
+                        eprintln!("onelogo: 写入配置模板失败：{e}");
                     }
                 }
                 LlmConfig::default()
             }
             Some(Err(e)) => {
-                eprintln!("easylogo: 读取配置失败，使用默认值：{e}");
+                eprintln!("onelogo: 读取配置失败，使用默认值：{e}");
                 LlmConfig::default()
             }
         };
-        if let Ok(k) = std::env::var("EASYLOGO_API_KEY") {
+        if let Ok(k) = std::env::var("ONELOGO_API_KEY") {
             if !k.trim().is_empty() {
                 cfg.api_key = k.trim().to_string();
             }
         }
-        if let Ok(v) = std::env::var("EASYLOGO_BASE_URL") {
+        if let Ok(v) = std::env::var("ONELOGO_BASE_URL") {
             if !v.trim().is_empty() {
                 cfg.base_url = v.trim().trim_end_matches('/').to_string();
             }
         }
-        if let Ok(v) = std::env::var("EASYLOGO_MODEL") {
+        if let Ok(v) = std::env::var("ONELOGO_MODEL") {
             if !v.trim().is_empty() {
                 cfg.model = v.trim().to_string();
             }
@@ -88,11 +88,11 @@ impl LlmConfig {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let template = "# EasyLogo Agent 配置（OpenAI 兼容接口）\n\
+        let template = "# OneLogo Agent 配置（OpenAI 兼容接口）\n\
                         # 填好 api_key 后重启应用即可在对话面板中使用。\n\
                         # 智谱通用接口按量计费；Coding Plan 用户请改用套餐端点：\n\
                         #   base_url = \"https://open.bigmodel.cn/api/coding/paas/v4\"\n\
-                        # 也可用环境变量覆盖：EASYLOGO_API_KEY / EASYLOGO_BASE_URL / EASYLOGO_MODEL\n\n";
+                        # 也可用环境变量覆盖：ONELOGO_API_KEY / ONELOGO_BASE_URL / ONELOGO_MODEL\n\n";
         let body = toml::to_string_pretty(&LlmConfig::default())
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
         std::fs::write(path, template.to_string() + &body)

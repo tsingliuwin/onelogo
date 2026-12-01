@@ -1,9 +1,9 @@
-//! 项目文件（.easylogo.json）读写。
+//! 项目文件（.onelogo.json）读写。
 
 use crate::model::Document;
 use std::path::Path;
 
-pub const PROJECT_EXT: &str = ".easylogo.json";
+pub const PROJECT_EXT: &str = ".onelogo.json";
 
 pub fn save(doc: &Document, path: &Path) -> Result<(), String> {
     let json = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;

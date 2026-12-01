@@ -550,7 +550,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("打开 EasyLogo 项目".into()),
+            prompt: Some("打开 OneLogo 项目".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
@@ -583,7 +583,7 @@ impl Workspace {
     pub(crate) fn write_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let mut path = path.to_path_buf();
         if path.extension().map(|e| e != "json").unwrap_or(true) {
-            path.set_extension("easylogo.json");
+            path.set_extension("onelogo.json");
         }
         match project::save(&self.doc, &path) {
             Ok(()) => {

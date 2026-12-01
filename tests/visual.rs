@@ -1,8 +1,8 @@
 //! 几何目检：把若干构图渲染成 PNG 到 target/geom-tests/，供直接看图核对细分是否正确。
 
-use easylogo::color::Rgb;
-use easylogo::export::png::{render, RenderOptions};
-use easylogo::geometry::{Arrangement, Boundary, Curve, Pt, Rect};
+use onelogo::color::Rgb;
+use onelogo::export::png::{render, RenderOptions};
+use onelogo::geometry::{Arrangement, Boundary, Curve, Pt, Rect};
 
 fn board() -> Rect {
     Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0)
@@ -124,9 +124,9 @@ fn render_gallery() {
 
 #[test]
 fn render_sample() {
-    let doc = easylogo::model::samples::mandala();
+    let doc = onelogo::model::samples::mandala();
     let arr = doc.arrangement.clone();
-    let pixmap = easylogo::export::png::render(
+    let pixmap = onelogo::export::png::render(
         &arr,
         |i| doc.fill_color_of_face(i),
         &RenderOptions::square(600),

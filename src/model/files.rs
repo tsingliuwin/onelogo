@@ -6,7 +6,7 @@ use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub const PROJECT_EXT: &str = ".easylogo.json";
+pub const PROJECT_EXT: &str = ".onelogo.json";
 /// 缩略图边长（像素）。
 pub const THUMB_SIZE: u32 = 96;
 /// 目录树向下扫描的最大层数。
@@ -36,12 +36,12 @@ pub struct FileNode {
     pub children: Vec<FileNode>,
 }
 
-/// 默认的 logo 文件夹：系统「文档」目录下的 easylogo（不存在则创建）。
+/// 默认的 logo 文件夹：系统「文档」目录下的 onelogo（不存在则创建）。
 pub fn default_dir() -> PathBuf {
     let dir = dirs::document_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("easylogo");
+        .join("onelogo");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -195,7 +195,7 @@ mod tests {
     use crate::geometry::Pt;
 
     fn tmp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("easylogo-files-{}-{}", std::process::id(), tag));
+        let dir = std::env::temp_dir().join(format!("onelogo-files-{}-{}", std::process::id(), tag));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -208,12 +208,12 @@ mod tests {
         a.execute(Command::AddShape(ShapeGeom::circle(Pt::new(512.0, 512.0), 300.0))).unwrap();
         let mut b = Document::new(Default::default());
         b.execute(Command::AddShape(ShapeGeom::rect(Pt::new(512.0, 512.0), 400.0, 200.0, 0.0))).unwrap();
-        std::fs::write(dir.join("broken.easylogo.json"), "{ not json").unwrap();
+        std::fs::write(dir.join("broken.onelogo.json"), "{ not json").unwrap();
         std::fs::write(dir.join("notes.txt"), "ignore me").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
-        crate::export::project::save(&a, &dir.join("a.easylogo.json")).unwrap();
+        crate::export::project::save(&a, &dir.join("a.onelogo.json")).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
-        crate::export::project::save(&b, &dir.join("b.easylogo.json")).unwrap();
+        crate::export::project::save(&b, &dir.join("b.onelogo.json")).unwrap();
 
         let files = list(&dir, 32);
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
@@ -235,9 +235,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub/inner")).unwrap();
         std::fs::create_dir_all(dir.join("empty")).unwrap();
         std::fs::create_dir_all(dir.join(".hidden")).unwrap();
-        crate::export::project::save(&doc, &dir.join("sub/inner/x.easylogo.json")).unwrap();
-        std::fs::write(dir.join(".hidden/y.easylogo.json"), "{}").unwrap();
-        crate::export::project::save(&doc, &dir.join("root.easylogo.json")).unwrap();
+        crate::export::project::save(&doc, &dir.join("sub/inner/x.onelogo.json")).unwrap();
+        std::fs::write(dir.join(".hidden/y.onelogo.json"), "{}").unwrap();
+        crate::export::project::save(&doc, &dir.join("root.onelogo.json")).unwrap();
         std::fs::write(dir.join("notes.txt"), "ignore").unwrap();
 
         let tree = list_tree(&dir, 32);
@@ -262,9 +262,9 @@ mod tests {
         let long = "一二三四五六七八九十一二三四五六";
         assert_eq!(draft_file_name(long, &dir), "一二三四五六七八九十一二");
         // 重名时追加序号
-        std::fs::write(dir.join("logo.easylogo.json"), "{}").unwrap();
+        std::fs::write(dir.join("logo.onelogo.json"), "{}").unwrap();
         assert_eq!(draft_file_name("??", &dir), "logo 2");
-        std::fs::write(dir.join("logo 2.easylogo.json"), "{}").unwrap();
+        std::fs::write(dir.join("logo 2.onelogo.json"), "{}").unwrap();
         assert_eq!(draft_file_name("", &dir), "logo 3");
     }
 }
