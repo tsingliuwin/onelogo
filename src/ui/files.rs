@@ -9,7 +9,8 @@ use gpui_kit::*;
 
 use crate::agent::config::LlmConfig;
 use crate::export::project;
-use crate::model::files::{self, PROJECT_EXT, THUMB_SIZE};
+use crate::model::files::{self, FileNode, PROJECT_EXT, THUMB_SIZE};
+use crate::model::{Document, History};
 use crate::ui::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,49 @@ pub struct FileItem {
     pub name: String,
     pub modified: Option<SystemTime>,
     pub thumb: Option<Arc<RenderImage>>,
+}
+
+/// UI 侧的目录树：缩略图已转成可渲染图像，文件夹带子树。
+#[derive(Clone)]
+pub enum TreeItem {
+    Folder {
+        path: PathBuf,
+        name: String,
+        children: Vec<TreeItem>,
+    },
+    File(FileItem),
+}
+
+pub fn to_tree(nodes: Vec<FileNode>) -> Vec<TreeItem> {
+    nodes
+        .into_iter()
+        .map(|n| match n {
+            FileNode {
+                is_dir: true,
+                path,
+                name,
+                children,
+                ..
+            } => TreeItem::Folder {
+                path,
+                name,
+                children: to_tree(children),
+            },
+            FileNode {
+                is_dir: false,
+                path,
+                name,
+                modified,
+                thumb,
+                ..
+            } => TreeItem::File(FileItem {
+                path,
+                name,
+                modified,
+                thumb: thumb.map(|rgba| Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))),
+            }),
+        })
+        .collect()
 }
 
 /// 跨会话保留的界面状态。
@@ -71,14 +115,6 @@ impl AppState {
     }
 }
 
-pub fn to_item(e: files::FileEntry) -> FileItem {
-    FileItem {
-        path: e.path,
-        name: e.name,
-        modified: e.modified,
-        thumb: e.thumb.map(|rgba| Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))),
-    }
-}
 
 /// 把时间按本地时区显示成「今天 14:20」「12-01 14:20」「2025-12-01」。
 pub fn format_time(t: SystemTime) -> String {
@@ -100,7 +136,7 @@ pub fn format_time(t: SystemTime) -> String {
 
 impl Workspace {
     pub fn reload_folder(&mut self) {
-        self.files = files::list(&self.folder, THUMB_SIZE).into_iter().map(to_item).collect();
+        self.files = to_tree(files::list_tree(&self.folder, THUMB_SIZE));
     }
 
     pub fn set_folder(&mut self, dir: PathBuf) {
@@ -134,21 +170,31 @@ impl Workspace {
         .detach();
     }
 
-    /// 打开一个项目文件；文件所在文件夹与当前浏览的不同时切换过去。
+    /// 打开一个项目文件：文件在当前浏览的树里时只展开祖先并刷新，
+    /// 在树外时把浏览根切到文件所在文件夹。草稿画布被切换走即丢弃（不进撤销栈）。
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match project::load(path) {
             Ok(doc) => {
-                self.history.record(self.doc.clone());
+                if self.draft_dir.is_none() {
+                    self.history.record(self.doc.clone());
+                }
                 self.doc = doc;
                 self.file_path = Some(path.to_path_buf());
+                self.draft_dir = None;
+                self.auto_save = false;
                 self.selection.clear();
                 self.hover_face = None;
                 self.hover_shape = None;
                 self.mouse_doc = None;
                 self.dirty = false;
                 self.needs_fit = true;
-                if let Some(dir) = path.parent() {
-                    self.set_folder(dir.to_path_buf());
+                match path.parent() {
+                    Some(dir) if dir.strip_prefix(&self.folder).is_ok() => {
+                        self.expand_to(path);
+                        self.reload_folder();
+                    }
+                    Some(dir) => self.set_folder(dir.to_path_buf()),
+                    None => self.reload_folder(),
                 }
                 window.push_notification(
                     gpui_kit::component::notification::Notification::success(format!(
@@ -166,21 +212,46 @@ impl Workspace {
         }
     }
 
-    /// 把当前画板保存进正在浏览的文件夹。
-    pub fn save_into_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self
-            .file_path
-            .as_ref()
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().trim_end_matches(".easylogo").to_string()))
-            .unwrap_or_else(|| "logo".to_string());
-        let rx = cx.prompt_for_new_path(&self.folder, Some(&format!("{name}{PROJECT_EXT}")));
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = rx.await else {
-                return;
-            };
-            let _ = this.update_in(cx, |ws, window, cx| ws.write_project(&path, window, cx));
-        })
-        .detach();
+    /// 在某个文件夹里新建草稿：空白画布，不落盘。
+    /// 用户不发对话就切换走，草稿随之消失；发了对话才落成文件（[`Self::persist_draft`]）。
+    pub fn new_draft(&mut self, dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        self.doc = Document::new(Default::default());
+        self.history = History::new(200);
+        self.file_path = None;
+        self.dirty = false;
+        self.draft_dir = Some(dir);
+        self.auto_save = false;
+        self.selection.clear();
+        self.hover_face = None;
+        self.hover_shape = None;
+        self.mouse_doc = None;
+        self.needs_fit = true;
+        cx.notify();
+    }
+
+    /// 用户发出第一句话：把草稿落成文件，用消息内容起名。
+    /// 落成后由应用代管保存（agent 每改完一回自动写回）。
+    pub fn persist_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dir) = self.draft_dir.clone() else {
+            return;
+        };
+        let name = files::draft_file_name(text, &dir);
+        let path = dir.join(format!("{name}{PROJECT_EXT}"));
+        self.draft_dir = None;
+        self.auto_save = true;
+        self.write_project(&path, window, cx);
+    }
+
+    /// 展开从浏览根到 path（不含 path 本身）的所有文件夹，让它在树里可见。
+    pub fn expand_to(&mut self, path: &Path) {
+        let mut cur = path.parent().map(Path::to_path_buf);
+        while let Some(dir) = cur {
+            if dir == self.folder {
+                break;
+            }
+            self.expanded.insert(dir.clone());
+            cur = dir.parent().map(Path::to_path_buf);
+        }
     }
 
     pub fn toggle_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -192,12 +263,9 @@ impl Workspace {
 
     pub fn render_files(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted, list_hover, list_active, bg) =
-            (theme.border, theme.muted_foreground, theme.list_hover, theme.list_active, theme.background);
+        let (border, muted, bg) = (theme.border, theme.muted_foreground, theme.background);
         let label = files::dir_label(&self.folder);
         let dir_text = self.folder.display().to_string();
-        let current = self.file_path.clone();
-        let dirty = self.dirty;
         let empty = self.files.is_empty();
 
         let header = h_flex()
@@ -221,14 +289,6 @@ impl Workspace {
                     .child(label),
             )
             .child(
-                Button::new("files-new")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::FilePlus))
-                    .tooltip("把当前画板保存到这个文件夹")
-                    .on_click(cx.listener(|this, _, window, cx| this.save_into_folder(window, cx))),
-            )
-            .child(
                 Button::new("files-refresh")
                     .ghost()
                     .xsmall()
@@ -248,22 +308,147 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             );
 
-        let rows: Vec<AnyElement> = self
-            .files
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let is_current = current.as_ref() == Some(&f.path);
+        let body = if empty {
+            v_flex()
+                .p_3()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("这个文件夹里还没有 {PROJECT_EXT} 文件。")),
+                )
+                .child(
+                    Button::new("files-new-draft")
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(Lucide::FilePlus))
+                        .label("新建 logo")
+                        .tooltip("开一张空白画布；发出对话后自动保存成文件")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let dir = this.folder.clone();
+                            this.new_draft(dir, window, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .id("file-tree")
+                .track_scroll(&self.files_scroll)
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .py_1()
+                .gap_1()
+                .children(self.render_tree(&self.files, 0, cx))
+                .into_any_element()
+        };
+
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .bg(bg)
+            .border_r_1()
+            .border_color(border)
+            .child(header)
+            .child(body)
+    }
+
+    /// 递归渲染目录树：文件夹可折叠，行右侧是「新建 logo」；文件行显示缩略图与修改时间。
+    fn render_tree(&self, nodes: &[TreeItem], depth: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        nodes.iter().map(|n| self.render_node(n, depth, cx)).collect()
+    }
+
+    fn render_node(&self, node: &TreeItem, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (border, muted, list_hover, list_active, primary) =
+            (theme.border, theme.muted_foreground, theme.list_hover, theme.list_active, theme.primary);
+        let indent = px(8.0 + depth as f32 * 16.0);
+        match node {
+            TreeItem::Folder { path, name, children } => {
+                let expanded = self.expanded.contains(path);
+                let toggle_dir = path.clone();
+                let chevron_dir = path.clone();
+                let draft_dir = path.clone();
+                let row = h_flex()
+                    .id(SharedString::from(format!("dir:{}", path.display())))
+                    .items_center()
+                    .gap_1()
+                    .p_1p5()
+                    .pl(indent)
+                    .mx_1()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(list_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.expanded.contains(&toggle_dir) {
+                            this.expanded.remove(&toggle_dir);
+                        } else {
+                            this.expanded.insert(toggle_dir.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Button::new(SharedString::from(format!("exp:{}", path.display())))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(if expanded { Lucide::ChevronDown } else { Lucide::ChevronRight }))
+                            .tooltip(if expanded { "折叠" } else { "展开" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.expanded.contains(&chevron_dir) {
+                                    this.expanded.remove(&chevron_dir);
+                                } else {
+                                    this.expanded.insert(chevron_dir.clone());
+                                }
+                                cx.notify();
+                                // 不再冒泡到行级的开关（否则一次点击折叠又展开）
+                                cx.stop_propagation();
+                            })),
+                    )
+                    .child(Icon::new(if expanded { Lucide::FolderOpen } else { Lucide::Folder }).xsmall().text_color(muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_ellipsis()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("new:{}", path.display())))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(Lucide::FilePlus))
+                            .tooltip("新建 logo：在这个文件夹里开一张空白画布")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.new_draft(draft_dir.clone(), window, cx);
+                                cx.stop_propagation();
+                            })),
+                    );
+                if expanded {
+                    v_flex()
+                        .gap_1()
+                        .child(row)
+                        .children(self.render_tree(children, depth + 1, cx))
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            }
+            TreeItem::File(f) => {
+                let is_current = self.file_path.as_ref() == Some(&f.path);
                 let modified = f.modified.map(format_time).unwrap_or_default();
                 let thumb = f.thumb.clone();
                 let has_thumb = thumb.is_some();
                 let path = f.path.clone();
                 let name = f.name.clone();
+                let dirty = self.dirty;
                 h_flex()
-                    .id(ElementId::NamedInteger("file".into(), i as u64))
+                    .id(SharedString::from(format!("file:{}", path.display())))
                     .items_center()
                     .gap_2()
                     .p_1p5()
+                    .pl(indent)
                     .mx_1()
                     .rounded(px(6.0))
                     .cursor_pointer()
@@ -307,55 +492,14 @@ impl Workspace {
                                             .child(name),
                                     )
                                     .when(is_current && dirty, |d| {
-                                        d.child(div().size(px(6.0)).rounded_full().bg(theme.primary))
+                                        d.child(div().size(px(6.0)).rounded_full().bg(primary))
                                     }),
                             )
                             .child(div().text_xs().text_color(muted).child(modified)),
                     )
                     .into_any_element()
-            })
-            .collect();
-
-        let body = if empty {
-            v_flex()
-                .p_3()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("这个文件夹里还没有 {PROJECT_EXT} 文件。")),
-                )
-                .child(
-                    Button::new("files-save-here")
-                        .outline()
-                        .xsmall()
-                        .icon(Icon::new(Lucide::Save))
-                        .label("把当前画板保存到这里")
-                        .on_click(cx.listener(|this, _, window, cx| this.save_into_folder(window, cx))),
-                )
-                .into_any_element()
-        } else {
-            v_flex()
-                .id("file-list")
-                .track_scroll(&self.files_scroll)
-                .overflow_y_scroll()
-                .flex_1()
-                .min_h_0()
-                .py_1()
-                .gap_1()
-                .children(rows)
-                .into_any_element()
-        };
-
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .bg(bg)
-            .border_r_1()
-            .border_color(border)
-            .child(header)
-            .child(body)
+            }
+        }
     }
 }
 

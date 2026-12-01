@@ -39,7 +39,13 @@ impl Workspace {
             .file_path
             .as_ref()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| "未命名".to_string());
+            .unwrap_or_else(|| {
+                if self.draft_dir.is_some() {
+                    "未命名草稿".to_string()
+                } else {
+                    "未命名".to_string()
+                }
+            });
         let dark = cx.theme().is_dark();
         TitleBar::new().child(
             h_flex()
@@ -380,6 +386,8 @@ impl Workspace {
                             .tooltip(if visible { "隐藏" } else { "显示" })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let _ = this.run(Command::SetShapeVisible(id, !visible), window, cx);
+                                // 阻止冒泡到行级 on_click（否则还会切换选中）
+                                cx.stop_propagation();
                             })),
                     )
                     .child(
@@ -390,6 +398,7 @@ impl Workspace {
                             .tooltip("删除")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let _ = this.run(Command::RemoveShape(id), window, cx);
+                                cx.stop_propagation();
                             })),
                     )
                     .into_any_element()

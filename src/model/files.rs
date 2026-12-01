@@ -9,6 +9,8 @@ use std::time::SystemTime;
 pub const PROJECT_EXT: &str = ".easylogo.json";
 /// 缩略图边长（像素）。
 pub const THUMB_SIZE: u32 = 96;
+/// 目录树向下扫描的最大层数。
+pub const MAX_DEPTH: usize = 3;
 
 #[derive(Clone, Debug)]
 pub struct FileEntry {
@@ -18,6 +20,20 @@ pub struct FileEntry {
     pub modified: Option<SystemTime>,
     /// 缩略图像素（RGBA，不透明背景）。
     pub thumb: Option<RgbaImage>,
+}
+
+/// 目录树节点：文件夹（带子树）或项目文件。
+#[derive(Clone, Debug)]
+pub struct FileNode {
+    pub path: PathBuf,
+    /// 文件夹去掉扩展名后的文件名。
+    pub name: String,
+    pub is_dir: bool,
+    pub modified: Option<SystemTime>,
+    /// 缩略图像素（仅文件）。
+    pub thumb: Option<RgbaImage>,
+    /// 子节点（仅文件夹）。
+    pub children: Vec<FileNode>,
 }
 
 /// 默认的 logo 文件夹：系统「文档」目录下的 easylogo（不存在则创建）。
@@ -58,6 +74,96 @@ pub fn list(dir: &Path, thumb_size: u32) -> Vec<FileEntry> {
         .collect();
     out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+/// 递归扫描 `root` 下的项目文件与包含项目文件的文件夹（最多 [`MAX_DEPTH`] 层）。
+/// 返回 root 直接子级的节点：文件夹在前（按名称），文件在后（新→旧）；
+/// 子树里没有任何项目文件的文件夹整支剪掉，隐藏 / 系统目录（`.` `$` 开头）跳过。
+pub fn list_tree(root: &Path, thumb_size: u32) -> Vec<FileNode> {
+    scan_dir(root, thumb_size, 0).0
+}
+
+/// 返回 (本层节点, 子树是否含项目文件)。
+fn scan_dir(dir: &Path, thumb_size: u32, depth: usize) -> (Vec<FileNode>, bool) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return (Vec::new(), false);
+    };
+    let mut dirs: Vec<FileNode> = Vec::new();
+    let mut files: Vec<FileNode> = Vec::new();
+    for entry in read.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name.starts_with('$') {
+            continue;
+        }
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if depth >= MAX_DEPTH {
+                continue;
+            }
+            let (children, has_files) = scan_dir(&path, thumb_size, depth + 1);
+            if has_files {
+                dirs.push(FileNode {
+                    path,
+                    name,
+                    is_dir: true,
+                    modified: None,
+                    thumb: None,
+                    children,
+                });
+            }
+        } else if name.ends_with(PROJECT_EXT) {
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let thumb = crate::export::project::load(&path)
+                .ok()
+                .and_then(|doc| thumbnail(&doc, thumb_size));
+            files.push(FileNode {
+                name: name.trim_end_matches(PROJECT_EXT).to_string(),
+                path,
+                is_dir: false,
+                modified,
+                thumb,
+                children: Vec::new(),
+            });
+        }
+    }
+    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    let has_files = !files.is_empty() || !dirs.is_empty(); // 文件夹只在含文件时保留
+    let mut out = dirs;
+    out.extend(files);
+    (out, has_files)
+}
+
+/// 从用户发出的第一句话给草稿文件起名：去掉文件系统非法字符、压缩空白、
+/// 最多 12 个字；同名文件已存在时追加序号。
+pub fn draft_file_name(text: &str, dir: &Path) -> String {
+    let mut cleaned = String::new();
+    let mut pending_space = false;
+    for c in text.trim().chars() {
+        if c.is_whitespace() || c.is_control() || "\\/:*?\"<>|".contains(c) {
+            if !cleaned.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                cleaned.push(' ');
+                pending_space = false;
+            }
+            cleaned.push(c);
+        }
+    }
+    // 截断后去掉尾部空白（截断可能正好停在一个词间空格上）
+    let mut base: String = cleaned.chars().take(12).collect::<String>().trim_end().to_string();
+    if base.is_empty() {
+        base = "logo".to_string();
+    }
+    let mut candidate = base.clone();
+    let mut n = 1;
+    while dir.join(format!("{candidate}{PROJECT_EXT}")).exists() {
+        n += 1;
+        candidate = format!("{base} {n}");
+    }
+    candidate
 }
 
 /// 把文档渲染成不透明背景的方形缩略图。
@@ -119,5 +225,46 @@ mod tests {
         // 两个缩略图内容应不同
         assert_ne!(files[0].thumb.as_ref().unwrap(), files[1].thumb.as_ref().unwrap());
         assert_eq!(dir_label(&dir), dir.file_name().unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn tree_scans_folders_first_and_prunes_empty_ones() {
+        let dir = tmp_dir("tree");
+        let mut doc = Document::new(Default::default());
+        doc.execute(Command::AddShape(ShapeGeom::circle(Pt::new(512.0, 512.0), 300.0))).unwrap();
+        // root/sub/inner 有文件；root/empty 什么都没有；root/.hidden 有文件但不显示
+        std::fs::create_dir_all(dir.join("sub/inner")).unwrap();
+        std::fs::create_dir_all(dir.join("empty/deeper")).unwrap();
+        std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+        crate::export::project::save(&doc, &dir.join("sub/inner/x.easylogo.json")).unwrap();
+        std::fs::write(dir.join(".hidden/y.easylogo.json"), "{}").unwrap();
+        crate::export::project::save(&doc, &dir.join("root.easylogo.json")).unwrap();
+        std::fs::write(dir.join("notes.txt"), "ignore").unwrap();
+
+        let tree = list_tree(&dir, 32);
+        let names: Vec<(&str, bool)> = tree.iter().map(|n| (n.name.as_str(), n.is_dir)).collect();
+        assert_eq!(names, vec![("sub", true), ("root", false)], "folders first, empty/hidden pruned, txt ignored");
+        let sub = &tree[0];
+        assert_eq!(sub.children.len(), 1);
+        assert_eq!(sub.children[0].name, "inner");
+        assert!(sub.children[0].is_dir);
+        assert_eq!(sub.children[0].children[0].name, "x");
+        assert!(sub.children[0].children[0].thumb.is_some());
+    }
+
+    #[test]
+    fn draft_names_clean_and_dedupe() {
+        let dir = tmp_dir("names");
+        assert_eq!(draft_file_name("  设计一个咖啡品牌的极简 logo ", &dir), "设计一个咖啡品牌的极简");
+        assert_eq!(draft_file_name("a/b:c*d", &dir), "a b c d");
+        assert_eq!(draft_file_name("   ", &dir), "logo");
+        // 12 个字截断
+        let long = "一二三四五六七八九十一二三四五六";
+        assert_eq!(draft_file_name(long, &dir), "一二三四五六七八九十一二");
+        // 重名时追加序号
+        std::fs::write(dir.join("logo.easylogo.json"), "{}").unwrap();
+        assert_eq!(draft_file_name("??", &dir), "logo 2");
+        std::fs::write(dir.join("logo 2.easylogo.json"), "{}").unwrap();
+        assert_eq!(draft_file_name("", &dir), "logo 3");
     }
 }

@@ -24,9 +24,14 @@ cargo test       # 33 个测试：几何性质、文档模型、文件扫描、A
 - **顶部悬浮工具栏**（Excalidraw 式）：画布顶部正中，按竖线分组：
   文件面板开关 ·|· 选择 / 圆 / 直线 / 正多边形 / 矩形 / 平移 ·|· 保存 / 导出（SVG / PNG / 复制 SVG）/ 撤销 / 重做 / 辅助线开关。
 - **右下角缩放条**：画布右下角悬浮，缩小 / 缩放比例（点击回到 100%）/ 放大 / 适配画板。
-- **左侧文件面板**：某个文件夹里的 `*.easylogo.json`，带缩略图和修改时间，点击即打开；
+- **左侧文件目录树**：递归展示文件夹与 `*.easylogo.json`（最多 3 层，没有项目文件的文件夹自动隐藏），
+  文件夹可折叠，文件带缩略图和修改时间，点击即打开；正在编辑的文件会自动展开到可见。
+  文件夹行右侧的「+」**新建 logo**：直接开一张空白草稿画布，不落盘——
+  没发对话就切换走，草稿自动消失（不进撤销栈）；在聊天里发出第一句话时才落成文件，
+  文件名取自你的描述（如「设计一个茶饮品牌标志」→ `设计一个茶饮品牌标志.easylogo.json`），
+  之后 Agent 每改完一回自动写回。
   工具栏最左侧的面板按钮或 `Ctrl+Shift+F` 开关。默认文件夹是「文档\easylogo」，面板右上角可切换，
-  会记住上次的位置（`%APPDATA%\easylogo\state.json`）。保存后文件面板会跟到文件所在文件夹。
+  会记住上次的位置（`%APPDATA%\easylogo\state.json`）。
 - **右侧检查器**：调色板、辅助线开关、构图模板、构建图形列表、选中图形操作。
 - **标题栏**：新建 / 打开；主题切换按钮在最右侧（最小化图标前面）。
 - **底部 Agent 面板**。
@@ -78,7 +83,9 @@ temperature = 0.6
 - 智谱 Coding Plan 用户请改用套餐端点 `https://open.bigmodel.cn/api/coding/paas/v4`（是否允许用于非编程场景请自行确认套餐条款）。
 - 环境变量 `EASYLOGO_API_KEY` / `EASYLOGO_BASE_URL` / `EASYLOGO_MODEL` 优先于文件。
 
-在底部面板输入需求（Enter 发送）。Agent 的工具：`add_circle / add_rect / add_polygon / add_line / add_pattern`
+在底部面板输入需求（Enter 发送）。如果当前画布是文件夹里「新建 logo」开的草稿，
+发出第一句话时会自动落成文件并用你的描述命名，Agent 每改完一回自动写回。
+Agent 的工具：`add_circle / add_rect / add_polygon / add_line / add_pattern`
 （构图模板）、`list_shapes / list_regions`（每个区域给出内部代表点）、`fill_region / fill_similar / unfill_region /
 set_fill_color / set_background`、`move_shape / rotate_shape / scale_shape / remove_shape / mirror_shapes`、
 `preview`（ASCII 预览自检）、`clear`。所有工具走与手动操作相同的命令层：整个回合是一步撤销，可随时「停止」。

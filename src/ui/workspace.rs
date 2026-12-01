@@ -17,9 +17,10 @@ use crate::geometry::{Pt, Vc};
 use crate::model::{samples, Command, Document, History, Outcome, ShapeGeom, ShapeId};
 use crate::ui::actions::*;
 use crate::ui::chat::ChatItem;
-use crate::ui::files::{AppState, FileItem};
+use crate::ui::files::{AppState, TreeItem};
 use crate::ui::painter::{paint_canvas, PaintOptions};
 use crate::ui::view_transform::CanvasView;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -94,9 +95,16 @@ pub struct Workspace {
     // ----- 文件目录面板 -----
     pub show_files: bool,
     pub folder: PathBuf,
-    pub files: Vec<FileItem>,
+    pub files: Vec<TreeItem>,
+    /// 展开的文件夹（路径集合）；没在集合里的文件夹默认折叠。
+    pub expanded: HashSet<PathBuf>,
     pub files_scroll: ScrollHandle,
     pub app_state: AppState,
+    /// 当前画布是草稿（尚未落盘）时，它所属的文件夹。
+    /// 用户发出第一句对话时才落成文件；切换走即消失。
+    pub draft_dir: Option<PathBuf>,
+    /// 从草稿落成的文件由应用代管：agent 每改完一回就自动写回。
+    pub auto_save: bool,
     // ----- Agent 对话 -----
     pub cfg: LlmConfig,
     pub cfg_path: Option<PathBuf>,
@@ -128,10 +136,10 @@ impl Workspace {
             .clone()
             .filter(|d| d.is_dir())
             .unwrap_or_else(crate::model::files::default_dir);
-        let files = crate::model::files::list(&folder, crate::model::files::THUMB_SIZE)
-            .into_iter()
-            .map(crate::ui::files::to_item)
-            .collect();
+        let files = crate::ui::files::to_tree(crate::model::files::list_tree(
+            &folder,
+            crate::model::files::THUMB_SIZE,
+        ));
         let chat_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("描述你想要的 logo，例如：用重叠圆阵设计一个咖啡品牌的极简标志，深蓝与金色")
         });
@@ -174,8 +182,11 @@ impl Workspace {
             show_files: app_state.show_files,
             folder,
             files,
+            expanded: HashSet::new(),
             files_scroll: ScrollHandle::new(),
             app_state,
+            draft_dir: None,
+            auto_save: false,
         }
     }
 
@@ -262,6 +273,7 @@ impl Workspace {
         self.file_path
             .as_ref()
             .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| self.draft_dir.clone())
             .or_else(dirs::document_dir)
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."))
@@ -515,12 +527,17 @@ impl Workspace {
     // ---------- 文件 ----------
 
     pub(crate) fn new_document(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.history.record(self.doc.clone());
+        // 草稿切换走即消失：不把草稿记进撤销栈
+        if self.draft_dir.is_none() {
+            self.history.record(self.doc.clone());
+        }
         self.doc = Document::new(Default::default());
         self.selection.clear();
         self.hover_face = None;
         self.file_path = None;
         self.dirty = false;
+        self.draft_dir = None;
+        self.auto_save = false;
         self.needs_fit = true;
         cx.notify();
     }
@@ -569,8 +586,13 @@ impl Workspace {
             Ok(()) => {
                 self.file_path = Some(path.clone());
                 self.dirty = false;
-                // 文件面板跟着走到文件所在文件夹，并刷新缩略图
+                self.draft_dir = None; // 落盘后就是真实文件，不再是草稿
+                // 文件在当前浏览的树里：展开祖先并刷新；在树外：浏览根跟过去
                 match path.parent() {
+                    Some(dir) if dir.strip_prefix(&self.folder).is_ok() => {
+                        self.expand_to(&path);
+                        self.reload_folder();
+                    }
                     Some(dir) => self.set_folder(dir.to_path_buf()),
                     None => self.reload_folder(),
                 }

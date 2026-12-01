@@ -65,6 +65,8 @@ impl Workspace {
             return;
         }
         self.chat_input.update(cx, |s, cx| s.set_value("", window, cx));
+        // 草稿画布在用户发出第一句话时落盘成文件（用消息内容起名）
+        self.persist_draft(&text, window, cx);
         self.chat.push(ChatItem::User(text.clone()));
         self.chat.push(ChatItem::Assistant {
             text: String::new(),
@@ -106,7 +108,7 @@ impl Workspace {
         self.chat_scroll.scroll_to_bottom();
     }
 
-    fn on_agent_event(&mut self, ev: AgentEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_agent_event(&mut self, ev: AgentEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             AgentEvent::TextDelta(s) => {
                 // 工具调用之后模型会开始新一轮回复：此时最后一条是工具行，需要新开一条助手消息
@@ -147,12 +149,12 @@ impl Workspace {
             AgentEvent::Done { messages, .. } => {
                 self.finish_streaming();
                 self.chat_messages = messages;
-                self.agent_finish();
+                self.agent_finish(window, cx);
             }
             AgentEvent::Error(e) => {
                 self.finish_streaming();
                 self.chat.push(ChatItem::Error(e));
-                self.agent_finish();
+                self.agent_finish(window, cx);
             }
         }
         self.scroll_chat_to_bottom();
@@ -168,13 +170,22 @@ impl Workspace {
         }
     }
 
-    fn agent_finish(&mut self) {
+    fn agent_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_busy = false;
         self.agent_cancel = None;
         // 文档没变就不留撤销记录
+        let mut changed = false;
         if let Some(before) = self.agent_before.take() {
             if self.doc == before {
                 self.history.pop_last_record();
+            } else {
+                changed = true;
+            }
+        }
+        // 从草稿落成的文件由应用代管：agent 改完就写回，画布和文件始终一致
+        if changed && self.auto_save {
+            if let Some(path) = self.file_path.clone() {
+                self.write_project(&path, window, cx);
             }
         }
     }
