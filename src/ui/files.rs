@@ -362,7 +362,6 @@ impl Workspace {
         let label = files::dir_label(&root);
         let full = root.display().to_string();
         let toggle_dir = root.clone();
-        let chevron_dir = root.clone();
         let remove_dir = root.clone();
         let row = h_flex()
             .id(SharedString::from(format!("ws:{idx}")))
@@ -381,22 +380,8 @@ impl Workspace {
                 }
                 cx.notify();
             }))
-            .child(
-                Button::new(SharedString::from(format!("wsexp:{idx}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(if expanded { Lucide::ChevronDown } else { Lucide::ChevronRight }))
-                    .tooltip(if expanded { "折叠" } else { "展开" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.expanded.contains(&chevron_dir) {
-                            this.expanded.remove(&chevron_dir);
-                        } else {
-                            this.expanded.insert(chevron_dir.clone());
-                        }
-                        cx.notify();
-                        cx.stop_propagation();
-                    })),
-            )
+            // 文件夹图标本身就带展开/折叠两种状态（Folder / FolderOpen），不再加折叠箭头
+            .child(Icon::new(if expanded { Lucide::FolderOpen } else { Lucide::Folder }).small())
             .child(
                 div()
                     .id(SharedString::from(format!("l:{idx}")))
@@ -446,7 +431,6 @@ impl Workspace {
             TreeItem::Folder { path, name, children } => {
                 let expanded = self.expanded.contains(path);
                 let toggle_dir = path.clone();
-                let chevron_dir = path.clone();
                 let draft_dir = path.clone();
                 let row = h_flex()
                     .id(SharedString::from(format!("d:{ws}:{}", path.display())))
@@ -466,23 +450,7 @@ impl Workspace {
                         }
                         cx.notify();
                     }))
-                    .child(
-                        Button::new(SharedString::from(format!("e:{ws}:{}", path.display())))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(if expanded { Lucide::ChevronDown } else { Lucide::ChevronRight }))
-                            .tooltip(if expanded { "折叠" } else { "展开" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.expanded.contains(&chevron_dir) {
-                                    this.expanded.remove(&chevron_dir);
-                                } else {
-                                    this.expanded.insert(chevron_dir.clone());
-                                }
-                                cx.notify();
-                                // 不再冒泡到行级的开关（否则一次点击折叠又展开）
-                                cx.stop_propagation();
-                            })),
-                    )
+                    // 文件夹图标本身带展开/折叠两种状态，不再加折叠箭头
                     .child(Icon::new(if expanded { Lucide::FolderOpen } else { Lucide::Folder }).xsmall().text_color(muted))
                     .child(
                         div()
