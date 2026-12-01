@@ -33,8 +33,8 @@ cargo test       # 33 个测试：几何性质、文档模型、文件扫描、A
   没发对话就切换走，草稿自动消失（不进撤销栈）；在聊天里发出第一句话时才落成文件，
   文件名取自你的描述（如「设计一个茶饮品牌标志」→ `设计一个茶饮品牌标志.onelogo.json`），
   之后 Agent 每改完一回自动写回。
-  工具栏最左侧的面板按钮或 `Ctrl+Shift+F` 开关。默认工作区是「文档\onelogo」，
-  列表记忆在 `%APPDATA%\onelogo\state.json`。
+  工具栏最左侧的面板按钮或 `Ctrl+Shift+F` 开关。默认工作区是 `~/.onelogo/logos`，
+  与模型接口一起记忆在 `~/.onelogo/settings.json`。
 - **右侧检查器**：调色板、辅助线开关、构图模板、构建图形列表、选中图形操作。
 - **标题栏**：新建 / 打开；主题切换按钮在最右侧（最小化图标前面）。
 - **底部 Agent 面板**。
@@ -72,14 +72,18 @@ onelogo --png 项目.onelogo.json logo.png 1024
 
 ### Agent 对话
 
-首次启动会在 `%APPDATA%\onelogo\config.toml` 生成配置模板，填入 `api_key` 后重启即可：
+首次启动会在 `~/.onelogo/settings.json` 生成配置模板，填入 `api_key` 后重启即可：
 
-```toml
-base_url = "https://open.bigmodel.cn/api/paas/v4"   # 智谱通用接口（按量计费）
-model = "glm-5.3"
-api_key = "..."
-max_tool_rounds = 16
-temperature = 0.6
+```json
+{
+  "base_url": "https://open.bigmodel.cn/api/paas/v4",
+  "model": "glm-5.3",
+  "api_key": "...",
+  "max_tool_rounds": 16,
+  "temperature": 0.6,
+  "workspaces": ["~/.onelogo/logos"],
+  "show_files": true
+}
 ```
 
 - 任何 **OpenAI 兼容**的 function calling 接口都可以：改 `base_url` 与 `model`。

@@ -9,7 +9,6 @@ use futures::StreamExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::agent::config::LlmConfig;
 use crate::agent::session::{self, AgentEvent, TurnInput};
 use crate::ui::workspace::Workspace;
 
@@ -296,10 +295,9 @@ impl Workspace {
                             .icon(Icon::new(Lucide::FolderOpen))
                             .label("打开配置目录")
                             .on_click(cx.listener(|_this, _, window, cx| {
-                                if let Some(dir) = LlmConfig::config_dir() {
-                                    let _ = window;
-                                    cx.open_url(&dir.display().to_string());
-                                }
+                                let dir = crate::settings::data_dir();
+                                let _ = window;
+                                cx.open_url(&dir.display().to_string());
                             })),
                     ),
             )

@@ -1,7 +1,7 @@
-//! 模型接口配置：`<配置目录>/onelogo/config.toml`，首次运行自动生成模板；环境变量可覆盖。
+//! 模型接口配置。与界面状态一起存放在 `~/.onelogo/settings.json`（见 [`crate::settings`]）；
+//! 环境变量 `ONELOGO_API_KEY` / `ONELOGO_BASE_URL` / `ONELOGO_MODEL` 优先于文件。
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,33 +28,10 @@ impl Default for LlmConfig {
 }
 
 impl LlmConfig {
-    pub fn config_dir() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("onelogo"))
-    }
-
-    pub fn config_path() -> Option<PathBuf> {
-        Self::config_dir().map(|d| d.join("config.toml"))
-    }
-
-    /// 读取配置；文件不存在时写出模板。环境变量 `ONELOGO_API_KEY` / `ONELOGO_BASE_URL` /
-    /// `ONELOGO_MODEL` 优先于文件。
-    pub fn load() -> (LlmConfig, Option<PathBuf>) {
-        let path = Self::config_path();
-        let mut cfg = match path.as_deref().map(|p| Self::read(p)) {
-            Some(Ok(Some(cfg))) => cfg,
-            Some(Ok(None)) | None => {
-                if let Some(p) = path.as_deref() {
-                    if let Err(e) = Self::write_template(p) {
-                        eprintln!("onelogo: 写入配置模板失败：{e}");
-                    }
-                }
-                LlmConfig::default()
-            }
-            Some(Err(e)) => {
-                eprintln!("onelogo: 读取配置失败，使用默认值：{e}");
-                LlmConfig::default()
-            }
-        };
+    /// 从 `~/.onelogo/settings.json` 读取，并应用环境变量覆盖。
+    /// 返回（配置，设置文件路径）。
+    pub fn load() -> (LlmConfig, Option<std::path::PathBuf>) {
+        let mut cfg = crate::settings::Settings::load().llm;
         if let Ok(k) = std::env::var("ONELOGO_API_KEY") {
             if !k.trim().is_empty() {
                 cfg.api_key = k.trim().to_string();
@@ -71,31 +48,7 @@ impl LlmConfig {
             }
         }
         cfg.base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
-        (cfg, path)
-    }
-
-    /// 文件不存在返回 None（首次运行，由调用方写出模板）。
-    fn read(path: &Path) -> Result<Option<LlmConfig>, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.to_string()),
-        };
-        Ok(Some(toml::from_str(&text).map_err(|e| e.to_string())?))
-    }
-
-    fn write_template(path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let template = "# OneLogo Agent 配置（OpenAI 兼容接口）\n\
-                        # 填好 api_key 后重启应用即可在对话面板中使用。\n\
-                        # 智谱通用接口按量计费；Coding Plan 用户请改用套餐端点：\n\
-                        #   base_url = \"https://open.bigmodel.cn/api/coding/paas/v4\"\n\
-                        # 也可用环境变量覆盖：ONELOGO_API_KEY / ONELOGO_BASE_URL / ONELOGO_MODEL\n\n";
-        let body = toml::to_string_pretty(&LlmConfig::default())
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-        std::fs::write(path, template.to_string() + &body)
+        (cfg, Some(crate::settings::settings_path()))
     }
 
     pub fn is_configured(&self) -> bool {

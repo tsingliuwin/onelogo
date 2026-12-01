@@ -189,13 +189,18 @@ fn tools_report_errors_without_panicking() {
 }
 
 #[test]
-fn config_roundtrips_through_toml() {
-    let text = toml::to_string_pretty(&LlmConfig::default()).unwrap();
-    let back: LlmConfig = toml::from_str(&text).unwrap();
-    assert_eq!(back.base_url, LlmConfig::default().base_url);
-    assert_eq!(back.chat_url(), "https://open.bigmodel.cn/api/paas/v4/chat/completions");
-    let partial: LlmConfig = toml::from_str("api_key = \"k\"\nbase_url = \"http://localhost:1234/\"\n").unwrap();
-    assert_eq!(partial.base_url, "http://localhost:1234/");
-    assert_eq!(partial.model, LlmConfig::default().model);
-    assert!(partial.is_configured());
+fn settings_roundtrip_and_defaults() {
+    // 设置文件是 JSON：llm 平铺 + 工作区
+    let text = serde_json::to_string_pretty(&onelogo::settings::Settings::default()).unwrap();
+    let back: onelogo::settings::Settings = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.llm.chat_url(), "https://open.bigmodel.cn/api/paas/v4/chat/completions");
+    assert_eq!(back.workspaces, vec![onelogo::model::files::default_dir()]);
+    assert!(back.show_files);
+    // 缺字段走默认
+    let partial: onelogo::settings::Settings =
+        serde_json::from_str("{\"api_key\":\"k\",\"base_url\":\"http://localhost:1234/\",\"workspaces\":[]}").unwrap();
+    assert_eq!(partial.llm.base_url, "http://localhost:1234/");
+    assert_eq!(partial.llm.model, LlmConfig::default().model);
+    assert!(partial.llm.is_configured());
+    assert!(partial.show_files, "缺失的 show_files 默认 true");
 }

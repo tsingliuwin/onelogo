@@ -36,12 +36,12 @@ pub struct FileNode {
     pub children: Vec<FileNode>,
 }
 
-/// 默认的 logo 文件夹：系统「文档」目录下的 onelogo（不存在则创建）。
+/// 默认的 logo 工作区：`~/.onelogo/logos`（不存在则创建）。
 pub fn default_dir() -> PathBuf {
-    let dir = dirs::document_dir()
-        .or_else(dirs::home_dir)
+    let dir = dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("onelogo");
+        .join(".onelogo")
+        .join("logos");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

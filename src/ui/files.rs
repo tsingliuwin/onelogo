@@ -7,12 +7,10 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, WindowExt}
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::agent::config::LlmConfig;
 use crate::export::project;
 use crate::model::files::{self, FileNode, PROJECT_EXT, THUMB_SIZE};
 use crate::model::{Document, History};
 use crate::ui::workspace::Workspace;
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -77,64 +75,29 @@ pub fn to_tree(nodes: Vec<FileNode>) -> Vec<TreeItem> {
         .collect()
 }
 
-/// 跨会话保留的界面状态。
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// 跨会话保留的界面状态（存放在 `~/.onelogo/settings.json`，与模型接口同一个文件）。
+#[derive(Clone, Debug)]
 pub struct AppState {
     /// 并排展示的工作区根目录。
-    #[serde(default)]
     pub workspaces: Vec<PathBuf>,
-    /// 旧版本的单根目录；读入时若无 workspaces 用它兜底。
-    #[serde(default)]
-    pub last_dir: Option<PathBuf>,
-    #[serde(default = "default_true")]
     pub show_files: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        AppState {
-            workspaces: Vec::new(),
-            last_dir: None,
-            show_files: true,
-        }
-    }
-}
-
-pub fn state_path() -> Option<PathBuf> {
-    LlmConfig::config_dir().map(|d| d.join("state.json"))
 }
 
 impl AppState {
     pub fn load() -> AppState {
-        let mut s: AppState = state_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        if s.workspaces.is_empty() {
-            let dir = s
-                .last_dir
-                .clone()
-                .filter(|d| d.is_dir())
-                .unwrap_or_else(files::default_dir);
-            s.workspaces = vec![dir];
+        let s = crate::settings::Settings::load();
+        AppState {
+            workspaces: s.workspaces,
+            show_files: s.show_files,
         }
-        s.workspaces.retain(|w| w.is_dir());
-        s
     }
 
+    /// 保存界面状态；重新读一遍设置文件以保留模型接口部分。
     pub fn save(&self) {
-        if let Some(p) = state_path() {
-            if let Some(dir) = p.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Ok(s) = serde_json::to_string_pretty(self) {
-                let _ = std::fs::write(p, s);
-            }
-        }
+        let mut s = crate::settings::Settings::load();
+        s.workspaces = self.workspaces.clone();
+        s.show_files = self.show_files;
+        s.save();
     }
 }
 
@@ -174,7 +137,6 @@ impl Workspace {
     pub fn add_workspace(&mut self, dir: PathBuf) {
         if !dir.as_os_str().is_empty() && !self.app_state.workspaces.iter().any(|w| *w == dir) {
             self.app_state.workspaces.push(dir.clone());
-            self.app_state.last_dir = self.app_state.workspaces.first().cloned();
             self.app_state.save();
         }
         self.expanded.insert(dir);
@@ -184,7 +146,6 @@ impl Workspace {
     /// 从面板移除一个工作区（不删除任何文件）。
     pub fn remove_workspace(&mut self, dir: PathBuf) {
         self.app_state.workspaces.retain(|w| *w != dir);
-        self.app_state.last_dir = self.app_state.workspaces.first().cloned();
         self.app_state.save();
         self.reload_folders();
     }
