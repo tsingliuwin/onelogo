@@ -76,17 +76,19 @@ pub fn list(dir: &Path, thumb_size: u32) -> Vec<FileEntry> {
     out
 }
 
-/// 递归扫描 `root` 下的项目文件与包含项目文件的文件夹（最多 [`MAX_DEPTH`] 层）。
-/// 返回 root 直接子级的节点：文件夹在前（按名称），文件在后（新→旧）；
-/// 子树里没有任何项目文件的文件夹整支剪掉，隐藏 / 系统目录（`.` `$` 开头）跳过。
+/// 递归扫描 `root` 下的文件夹与项目文件（最多 [`MAX_DEPTH`] 层）。
+/// 返回 root 直接子级的节点：文件夹在前（按名称），文件在后（新→旧）。
+/// 隐藏 / 系统目录（`.` `$` 开头）与 `node_modules` / `target` 跳过；
+/// 空文件夹也会显示（可以在里面新建草稿）。
 pub fn list_tree(root: &Path, thumb_size: u32) -> Vec<FileNode> {
-    scan_dir(root, thumb_size, 0).0
+    scan_dir(root, thumb_size, 0)
 }
 
-/// 返回 (本层节点, 子树是否含项目文件)。
-fn scan_dir(dir: &Path, thumb_size: u32, depth: usize) -> (Vec<FileNode>, bool) {
+const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
+
+fn scan_dir(dir: &Path, thumb_size: u32, depth: usize) -> Vec<FileNode> {
     let Ok(read) = std::fs::read_dir(dir) else {
-        return (Vec::new(), false);
+        return Vec::new();
     };
     let mut dirs: Vec<FileNode> = Vec::new();
     let mut files: Vec<FileNode> = Vec::new();
@@ -97,20 +99,18 @@ fn scan_dir(dir: &Path, thumb_size: u32, depth: usize) -> (Vec<FileNode>, bool) 
             continue;
         }
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            if depth >= MAX_DEPTH {
+            if depth >= MAX_DEPTH || SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
-            let (children, has_files) = scan_dir(&path, thumb_size, depth + 1);
-            if has_files {
-                dirs.push(FileNode {
-                    path,
-                    name,
-                    is_dir: true,
-                    modified: None,
-                    thumb: None,
-                    children,
-                });
-            }
+            let children = scan_dir(&path, thumb_size, depth + 1);
+            dirs.push(FileNode {
+                path,
+                name,
+                is_dir: true,
+                modified: None,
+                thumb: None,
+                children,
+            });
         } else if name.ends_with(PROJECT_EXT) {
             let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
             let thumb = crate::export::project::load(&path)
@@ -128,10 +128,9 @@ fn scan_dir(dir: &Path, thumb_size: u32, depth: usize) -> (Vec<FileNode>, bool) 
     }
     dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
-    let has_files = !files.is_empty() || !dirs.is_empty(); // 文件夹只在含文件时保留
     let mut out = dirs;
     out.extend(files);
-    (out, has_files)
+    out
 }
 
 /// 从用户发出的第一句话给草稿文件起名：去掉文件系统非法字符、压缩空白、
@@ -228,13 +227,13 @@ mod tests {
     }
 
     #[test]
-    fn tree_scans_folders_first_and_prunes_empty_ones() {
+    fn tree_shows_all_folders_files_after_them() {
         let dir = tmp_dir("tree");
         let mut doc = Document::new(Default::default());
         doc.execute(Command::AddShape(ShapeGeom::circle(Pt::new(512.0, 512.0), 300.0))).unwrap();
-        // root/sub/inner 有文件；root/empty 什么都没有；root/.hidden 有文件但不显示
+        // root/sub/inner 有文件；root/empty 空文件夹也显示；root/.hidden 隐藏不显示
         std::fs::create_dir_all(dir.join("sub/inner")).unwrap();
-        std::fs::create_dir_all(dir.join("empty/deeper")).unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
         std::fs::create_dir_all(dir.join(".hidden")).unwrap();
         crate::export::project::save(&doc, &dir.join("sub/inner/x.easylogo.json")).unwrap();
         std::fs::write(dir.join(".hidden/y.easylogo.json"), "{}").unwrap();
@@ -243,13 +242,14 @@ mod tests {
 
         let tree = list_tree(&dir, 32);
         let names: Vec<(&str, bool)> = tree.iter().map(|n| (n.name.as_str(), n.is_dir)).collect();
-        assert_eq!(names, vec![("sub", true), ("root", false)], "folders first, empty/hidden pruned, txt ignored");
-        let sub = &tree[0];
+        assert_eq!(names, vec![("empty", true), ("sub", true), ("root", false)], "folders first (incl. empty), hidden skipped, txt ignored");
+        let sub = &tree[1];
         assert_eq!(sub.children.len(), 1);
         assert_eq!(sub.children[0].name, "inner");
         assert!(sub.children[0].is_dir);
         assert_eq!(sub.children[0].children[0].name, "x");
         assert!(sub.children[0].children[0].thumb.is_some());
+        assert!(tree[0].children.is_empty(), "空文件夹也显示");
     }
 
     #[test]
