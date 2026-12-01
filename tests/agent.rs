@@ -1,0 +1,201 @@
+use easylogo::agent::config::LlmConfig;
+use easylogo::agent::llm::{self, LlmEvent, Message, ToolCall};
+use easylogo::agent::session::{self, AgentEvent, TurnInput};
+use easylogo::agent::tools;
+use easylogo::model::{Document, ShapeKind};
+use serde_json::{json, Value};
+use std::sync::atomic::AtomicBool;
+
+fn sse(chunks: &[Value]) -> String {
+    let mut s = String::new();
+    for c in chunks {
+        s.push_str(&format!("data: {}\n\n", c));
+    }
+    s.push_str("data: [DONE]\n\n");
+    s
+}
+
+#[test]
+fn parses_content_and_split_tool_call_arguments() {
+    let text = sse(&[
+        json!({"choices":[{"delta":{"content":"设计"},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{"content":"一个"},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"add_circle","arguments":"{\"x\":"}}]},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" 512, \"y\": 512, \"r\": 300}"}}]},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
+    ]);
+    let events = llm::parse_sse(&text).unwrap();
+    assert_eq!(events[0], LlmEvent::Delta("设计".into()));
+    assert_eq!(events[1], LlmEvent::Delta("一个".into()));
+    match &events[2] {
+        LlmEvent::Done(turn) => {
+            assert_eq!(turn.text, "设计一个");
+            assert_eq!(turn.tool_calls.len(), 1);
+            let tc = &turn.tool_calls[0];
+            assert_eq!(tc.id, "call_1");
+            assert_eq!(tc.function.name, "add_circle");
+            assert_eq!(tc.args().unwrap(), json!({"x": 512, "y": 512, "r": 300}));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(events.len(), 3);
+}
+
+#[test]
+fn request_body_carries_tools_and_stream() {
+    let cfg = LlmConfig::default();
+    let msgs = vec![Message::system("s"), Message::user("hi")];
+    let body = llm::build_request(&cfg, &msgs, &tools::schemas());
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["model"], cfg.model);
+    assert!(body["tools"].as_array().unwrap().len() >= 15);
+    let without = llm::build_request(&cfg, &msgs, &json!([]));
+    assert!(without.get("tools").is_none());
+}
+
+/// 假请求：按调用次序返回预设回复。
+fn scripted(script: Vec<Vec<LlmEvent>>) -> impl Fn(&LlmConfig, &[Message], &Value) -> Result<Vec<LlmEvent>, String> {
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    move |_cfg, _msgs, _tools| {
+        let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        script.get(i).cloned().ok_or_else(|| "no more script".to_string())
+    }
+}
+
+fn tool_round(calls: Vec<ToolCall>) -> Vec<LlmEvent> {
+    vec![LlmEvent::Done(easylogo::agent::llm::AssistantTurn { text: String::new(), tool_calls: calls })]
+}
+
+#[test]
+fn turn_executes_tools_and_fills_region() {
+    let script = vec![
+        tool_round(vec![
+            ToolCall::new("c1", "add_circle", r#"{"x":512,"y":512,"r":300}"#),
+            ToolCall::new("c2", "list_regions", r#"{"unfilled_only":true}"#),
+        ]),
+        tool_round(vec![ToolCall::new("c3", "fill_region", r##"{"x":512,"y":512,"color":"#1F6FEB"}"##)]),
+        vec![
+            LlmEvent::Delta("完成".into()),
+            LlmEvent::Done(easylogo::agent::llm::AssistantTurn { text: "完成".into(), tool_calls: vec![] }),
+        ],
+    ];
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let doc = Document::new(Default::default());
+    let cancel = AtomicBool::new(false);
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput { user_message: "画一个圆".into(), history: vec![] },
+            doc,
+            &tx,
+            &scripted(script),
+            &cancel,
+        )
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(Some(ev)) = rx.try_next() {
+        events.push(ev);
+    }
+    let names: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolStart { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, vec!["add_circle", "list_regions", "fill_region"]);
+    assert!(events.iter().all(|e| !matches!(e, AgentEvent::ToolEnd { ok: false, .. })));
+    let doc_changes = events.iter().filter(|e| matches!(e, AgentEvent::DocChanged(_))).count();
+    assert_eq!(doc_changes, 2, "add_circle and fill_region change the document");
+    let done = events.iter().rev().find_map(|e| match e {
+        AgentEvent::Done { messages, .. } => Some(messages.clone()),
+        _ => None,
+    }).expect("done event");
+    // system, user, [assistant(2 calls), tool, tool], [assistant(1 call), tool], assistant
+    assert_eq!(done.len(), 8);
+    assert_eq!(done[0].role, "system");
+    assert_eq!(done[1].role, "user");
+    assert_eq!(done[2].role, "assistant");
+    assert_eq!(done[2].tool_calls.as_ref().unwrap().len(), 2);
+    assert_eq!(done[3].tool_call_id.as_deref(), Some("c1"));
+    assert_eq!(done[4].tool_call_id.as_deref(), Some("c2"));
+    assert_eq!(done[5].tool_calls.as_ref().unwrap().len(), 1);
+    assert_eq!(done[6].tool_call_id.as_deref(), Some("c3"));
+    assert_eq!(done[7].role, "assistant");
+    assert_eq!(done[7].content, "完成");
+    assert_eq!(session::trim_history(&done).len(), 7);
+}
+
+#[test]
+fn tools_cover_the_workflow() {
+    let mut doc = Document::new(Default::default());
+    let call = |name: &str, args: Value| ToolCall::new("t", name, args.to_string());
+    let added = tools::execute(&mut doc, &call("add_pattern", json!({"kind":"overlapping_circles","r":150,"cols":3,"rows":3}))).unwrap();
+    assert_eq!(added["ids"].as_array().unwrap().len(), 9);
+    assert!(doc.shapes.iter().all(|s| s.geom.kind() == ShapeKind::Circle));
+
+    let regions = tools::execute(&mut doc, &call("list_regions", json!({"max_results":200}))).unwrap();
+    assert_eq!(regions["total"], 33);
+    // 取一个被两个圆覆盖的"花瓣"区域，它有对称副本可供 fill_similar
+    let first = regions["regions"].as_array().unwrap().iter().find(|r| r["depth"] == 2).expect("depth-2 region");
+    let (x, y) = (first["x"].as_f64().unwrap(), first["y"].as_f64().unwrap());
+    assert!(doc.face_at(easylogo::geometry::Pt::new(x, y)).is_some(), "representative point must be inside a region");
+
+    let filled = tools::execute(&mut doc, &call("fill_region", json!({"x":x,"y":y,"color":"navy"}))).unwrap();
+    assert_eq!(filled["color"], "#1E2A3A");
+    assert_eq!(doc.filled_face_count(), 1);
+
+    let similar = tools::execute(&mut doc, &call("fill_similar", json!({"x":x,"y":y,"color":"gold"}))).unwrap();
+    assert!(similar["filled"].as_u64().unwrap() >= 1);
+
+    let preview = tools::execute(&mut doc, &call("preview", json!({}))).unwrap();
+    let grid = preview["grid"].as_str().unwrap();
+    assert_eq!(grid.lines().count(), 40);
+    assert!(grid.lines().all(|l| l.chars().count() == 40));
+    assert!(grid.contains('A'));
+    assert!(preview["legend"].as_str().unwrap().contains("=#"));
+
+    let listed = tools::execute(&mut doc, &call("list_shapes", json!({}))).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 9);
+
+    tools::execute(&mut doc, &call("mirror_shapes", json!({"ids":[1,2],"horizontal":true}))).unwrap();
+    tools::execute(&mut doc, &call("move_shape", json!({"id":1,"dx":10,"dy":0}))).unwrap();
+    tools::execute(&mut doc, &call("rotate_shape", json!({"id":1,"deg":15}))).unwrap();
+    tools::execute(&mut doc, &call("scale_shape", json!({"id":1,"factor":1.1}))).unwrap();
+    tools::execute(&mut doc, &call("set_background", json!({"color":"#101010"}))).unwrap();
+    assert_eq!(doc.artboard.background.map(|c| c.to_hex()), Some("#101010".to_string()));
+    tools::execute(&mut doc, &call("add_polygon", json!({"x":512,"y":512,"r":300,"sides":6}))).unwrap();
+    tools::execute(&mut doc, &call("add_rect", json!({"x":512,"y":512,"w":400,"h":200,"rotation_deg":45}))).unwrap();
+    tools::execute(&mut doc, &call("add_line", json!({"x1":0,"y1":0,"x2":1024,"y2":1024}))).unwrap();
+    tools::execute(&mut doc, &call("remove_shape", json!({"id":1}))).unwrap();
+    let cleared = tools::execute(&mut doc, &call("clear", json!({}))).unwrap();
+    assert_eq!(cleared["ok"], true);
+    assert!(doc.shapes.is_empty());
+}
+
+#[test]
+fn tools_report_errors_without_panicking() {
+    let mut doc = Document::new(Default::default());
+    let call = |name: &str, args: Value| ToolCall::new("t", name, args.to_string());
+    assert!(tools::execute(&mut doc, &call("nope", json!({}))).is_err());
+    assert!(tools::execute(&mut doc, &call("add_circle", json!({"x":1,"y":1}))).is_err());
+    assert!(tools::execute(&mut doc, &call("fill_region", json!({"x":-5,"y":10,"color":"#000000"}))).is_err());
+    assert!(tools::execute(&mut doc, &call("fill_region", json!({"x":10,"y":10,"color":"notacolor"}))).is_err());
+    assert!(tools::execute(&mut doc, &call("move_shape", json!({"id":999,"dx":1,"dy":1}))).is_err());
+    let bad = ToolCall::new("t", "list_shapes", "{not json");
+    assert!(tools::execute(&mut doc, &bad).is_err());
+}
+
+#[test]
+fn config_roundtrips_through_toml() {
+    let text = toml::to_string_pretty(&LlmConfig::default()).unwrap();
+    let back: LlmConfig = toml::from_str(&text).unwrap();
+    assert_eq!(back.base_url, LlmConfig::default().base_url);
+    assert_eq!(back.chat_url(), "https://open.bigmodel.cn/api/paas/v4/chat/completions");
+    let partial: LlmConfig = toml::from_str("api_key = \"k\"\nbase_url = \"http://localhost:1234/\"\n").unwrap();
+    assert_eq!(partial.base_url, "http://localhost:1234/");
+    assert_eq!(partial.model, LlmConfig::default().model);
+    assert!(partial.is_configured());
+}

@@ -1,0 +1,5 @@
+# gpui-pre-macros 0.3.15 uses `str::trim_prefix(char)`, stabilized after Rust 1.99.
+# Pin to the already-installed 1.100.0 toolchain instead of touching the global default.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]

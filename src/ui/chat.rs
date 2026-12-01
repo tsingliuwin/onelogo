@@ -1,0 +1,387 @@
+//! Agent 对话面板：消息流、工具活动、输入框与发送/停止。
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt};
+use futures::StreamExt;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::agent::config::LlmConfig;
+use crate::agent::session::{self, AgentEvent, TurnInput};
+use crate::ui::workspace::Workspace;
+
+/// 面板里显示的一条消息。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatItem {
+    User(String),
+    Assistant {
+        text: String,
+        streaming: bool,
+    },
+    Tool {
+        name: String,
+        args: String,
+        /// None = 进行中。
+        ok: Option<bool>,
+        summary: String,
+    },
+    Error(String),
+}
+
+/// 对话记录滚动区的元素 id（滚动句柄按它保存）。
+const CHAT_LOG_ID: &str = "chat-log";
+
+/// 把 JSON 参数压成一行短文本。
+fn compact_args(args: &serde_json::Value) -> String {
+    let s = args.to_string();
+    if s.chars().count() > 90 {
+        let cut: String = s.chars().take(87).collect();
+        format!("{cut}…")
+    } else {
+        s
+    }
+}
+
+impl Workspace {
+    pub fn chat_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy {
+            return;
+        }
+        let text = self.chat_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if !self.cfg.is_configured() {
+            let path = self.cfg_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+            window.push_notification(
+                gpui_kit::component::notification::Notification::error(format!(
+                    "尚未配置模型接口：请在 {path} 中填写 api_key（或设置环境变量 EASYLOGO_API_KEY）后重启应用。"
+                )),
+                cx,
+            );
+            return;
+        }
+        self.chat_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.chat.push(ChatItem::User(text.clone()));
+        self.chat.push(ChatItem::Assistant {
+            text: String::new(),
+            streaming: true,
+        });
+        self.scroll_chat_to_bottom();
+
+        // 整个 Agent 回合作为一步撤销；若最终文档没变则撤回这条记录
+        let before = self.doc.clone();
+        self.history.record(before.clone());
+        self.agent_before = Some(before);
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.agent_cancel = Some(cancel.clone());
+        let rx = session::spawn_turn(
+            self.cfg.clone(),
+            TurnInput {
+                user_message: text,
+                history: session::trim_history(&self.chat_messages),
+            },
+            self.doc.clone(),
+            cancel,
+        );
+        self.agent_busy = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut rx = rx;
+            while let Some(ev) = rx.next().await {
+                if this.update_in(cx, |ws, window, cx| ws.on_agent_event(ev, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 下一次布局时滚到对话记录底部（GPUI 内置：偏移为负值，由滚动容器在 prepaint 时钳位）。
+    fn scroll_chat_to_bottom(&mut self) {
+        self.chat_scroll.scroll_to_bottom();
+    }
+
+    fn on_agent_event(&mut self, ev: AgentEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            AgentEvent::TextDelta(s) => {
+                // 工具调用之后模型会开始新一轮回复：此时最后一条是工具行，需要新开一条助手消息
+                let streaming_last = matches!(self.chat.last(), Some(ChatItem::Assistant { streaming: true, .. }));
+                if !streaming_last {
+                    self.chat.push(ChatItem::Assistant {
+                        text: String::new(),
+                        streaming: true,
+                    });
+                }
+                if let Some(ChatItem::Assistant { text, streaming }) = self.chat.last_mut() {
+                    *streaming = true;
+                    text.push_str(&s);
+                }
+            }
+            AgentEvent::ToolStart { name, args } => {
+                self.finish_streaming();
+                self.chat.push(ChatItem::Tool {
+                    name,
+                    args: compact_args(&args),
+                    ok: None,
+                    summary: String::new(),
+                });
+            }
+            AgentEvent::ToolEnd { ok, summary } => {
+                if let Some(ChatItem::Tool { ok: slot, summary: sum, .. }) = self.chat.last_mut() {
+                    *slot = Some(ok);
+                    *sum = summary;
+                }
+            }
+            AgentEvent::DocChanged(doc) => {
+                self.doc = doc;
+                self.dirty = true;
+                self.hover_face = None;
+                self.hover_shape = None;
+                self.sync_selection();
+            }
+            AgentEvent::Done { messages, .. } => {
+                self.finish_streaming();
+                self.chat_messages = messages;
+                self.agent_finish();
+            }
+            AgentEvent::Error(e) => {
+                self.finish_streaming();
+                self.chat.push(ChatItem::Error(e));
+                self.agent_finish();
+            }
+        }
+        self.scroll_chat_to_bottom();
+        cx.notify();
+    }
+
+    fn finish_streaming(&mut self) {
+        if let Some(ChatItem::Assistant { streaming, text, .. }) = self.chat.last_mut() {
+            if *streaming && text.is_empty() {
+                *text = "（无文字说明）".to_string();
+            }
+            *streaming = false;
+        }
+    }
+
+    fn agent_finish(&mut self) {
+        self.agent_busy = false;
+        self.agent_cancel = None;
+        // 文档没变就不留撤销记录
+        if let Some(before) = self.agent_before.take() {
+            if self.doc == before {
+                self.history.pop_last_record();
+            }
+        }
+    }
+
+    pub fn chat_stop(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = &self.agent_cancel {
+            c.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.agent_busy = false;
+        self.finish_streaming();
+        cx.notify();
+    }
+
+    pub fn chat_clear(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy {
+            self.chat_stop(_window, cx);
+        }
+        self.chat.clear();
+        self.chat_messages.clear();
+        cx.notify();
+    }
+
+    pub fn render_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _ = window;
+        let theme = cx.theme();
+        let (muted, border, bg) = (theme.muted_foreground, theme.border, theme.background);
+        let busy = self.agent_busy;
+        let configured = self.cfg.is_configured();
+
+        let items: Vec<AnyElement> = self.chat.iter().enumerate().map(|(idx, item)| match item {
+            ChatItem::User(text) => h_flex()
+                .justify_end()
+                .child(
+                    div()
+                        .max_w(px(520.0))
+                        .px_3()
+                        .py_1()
+                        .rounded(px(10.0))
+                        .bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                        .text_sm()
+                        .child(text.clone()),
+                )
+                .into_any_element(),
+            ChatItem::Assistant { text, streaming } => v_flex()
+                .gap_1()
+                .child(div().text_sm().child(TextView::markdown(
+                    // 每条消息唯一 id（无障碍树要求节点路径唯一）
+                    ElementId::NamedInteger("chat-md".into(), idx as u64),
+                    text.clone(),
+                )))
+                .when(*streaming, |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("正在思考…"),
+                    )
+                })
+                .into_any_element(),
+            ChatItem::Tool { name, args, ok, summary } => {
+                let (icon, color) = match ok {
+                    Some(true) => (Lucide::Check, theme.success),
+                    Some(false) => (Lucide::CircleX, theme.danger),
+                    None => (Lucide::LoaderCircle, muted),
+                };
+                h_flex()
+                    .items_start()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(icon).xsmall().text_color(color))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(name.clone()))
+                    .child(div().min_w_0().text_ellipsis().child(args.clone()))
+                    .when(!summary.is_empty(), |d| {
+                        d.child(div().text_color(color).child(summary.clone()))
+                    })
+                    .into_any_element()
+            }
+            ChatItem::Error(e) => h_flex()
+                .items_start()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(Icon::new(Lucide::CircleX).xsmall())
+                .child(e.clone())
+                .into_any_element(),
+        }).collect();
+
+        let cfg_line = if configured {
+            None
+        } else {
+            let path = self.cfg_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+            Some(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(Icon::new(Lucide::TriangleAlert).xsmall())
+                    .child(format!("尚未配置模型接口：在 {path} 填写 api_key（或设置环境变量 EASYLOGO_API_KEY）后重启应用。"))
+                    .child(
+                        Button::new("chat-open-cfg")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(Lucide::FolderOpen))
+                            .label("打开配置目录")
+                            .on_click(cx.listener(|_this, _, window, cx| {
+                                if let Some(dir) = LlmConfig::config_dir() {
+                                    let _ = window;
+                                    cx.open_url(&dir.display().to_string());
+                                }
+                            })),
+                    ),
+            )
+        };
+
+        let header = h_flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(border)
+            .child(Icon::new(Lucide::Sparkles).small())
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Agent 对话"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("{} · 回答会直接画到画布上", self.cfg.model)),
+            )
+            .child(div().flex_1())
+            .when(busy, |d| {
+                d.child(
+                    Button::new("chat-stop")
+                        .danger()
+                        .xsmall()
+                        .icon(Icon::new(Lucide::Ban))
+                        .label("停止")
+                        .on_click(cx.listener(|this, _, window, cx| this.chat_stop(window, cx))),
+                )
+            })
+            .child(
+                Button::new("chat-clear")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Lucide::Eraser))
+                    .tooltip("清空对话")
+                    .on_click(cx.listener(|this, _, window, cx| this.chat_clear(window, cx))),
+            );
+
+        let input = h_flex()
+            .items_center()
+            .gap_2()
+            .p_2()
+            .border_t_1()
+            .border_color(border)
+            .child(div().flex_1().child(Input::new(&self.chat_input)))
+            .child(if busy {
+                Button::new("chat-send-slot")
+                    .ghost()
+                    .icon(Icon::new(Lucide::LoaderCircle))
+                    .disabled(true)
+                    .into_any_element()
+            } else {
+                Button::new("chat-send")
+                    .primary()
+                    .icon(Icon::new(Lucide::SendHorizontal))
+                    .tooltip("发送 (Enter)")
+                    .disabled(!configured)
+                    .on_click(cx.listener(|this, _, window, cx| this.chat_send(window, cx)))
+                    .into_any_element()
+            });
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(bg)
+            .child(header)
+            .children(cfg_line)
+            .child(
+                v_flex()
+                    .id(CHAT_LOG_ID)
+                    .track_scroll(&self.chat_scroll)
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .p_3()
+                    .gap_2()
+                    .when(items.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("试着说：「用重叠圆阵设计一个咖啡品牌的极简 logo，深蓝与金色」"),
+                        )
+                    })
+                    .children(items),
+            )
+            .child(input)
+    }
+}

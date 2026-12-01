@@ -1,0 +1,812 @@
+//! 工作区：应用根视图。持有文档、撤销栈、视图变换与交互状态。
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme, Theme, ThemeMode, WindowExt};
+use gpui_kit::*;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use crate::agent::config::LlmConfig;
+use crate::agent::llm::Message;
+use crate::color::Rgb;
+use crate::export::project;
+use crate::geometry::{Pt, Vc};
+use crate::model::{samples, Command, Document, History, Outcome, ShapeGeom, ShapeId};
+use crate::ui::actions::*;
+use crate::ui::chat::ChatItem;
+use crate::ui::painter::{paint_canvas, PaintOptions};
+use crate::ui::view_transform::CanvasView;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Circle,
+    Line,
+    Polygon,
+    Rect,
+    Pan,
+}
+
+impl Tool {
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "选择 / 填色",
+            Tool::Circle => "圆",
+            Tool::Line => "直线",
+            Tool::Polygon => "正多边形",
+            Tool::Rect => "矩形",
+            Tool::Pan => "平移",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tool::Select => "V",
+            Tool::Circle => "C",
+            Tool::Line => "L",
+            Tool::Polygon => "P",
+            Tool::Rect => "R",
+            Tool::Pan => "H",
+        }
+    }
+}
+
+enum Drag {
+    Pan {
+        last: Point<Pixels>,
+    },
+    Draw {
+        start: Pt,
+        cur: Pt,
+    },
+    MoveShape {
+        id: ShapeId,
+        origin: ShapeGeom,
+        start: Pt,
+        recorded: bool,
+    },
+}
+
+pub struct Workspace {
+    pub doc: Document,
+    pub history: History,
+    pub view: CanvasView,
+    pub tool: Tool,
+    pub color: Rgb,
+    pub show_guides: bool,
+    pub selection: Vec<ShapeId>,
+    pub hover_face: Option<usize>,
+    pub hover_shape: Option<ShapeId>,
+    pub mouse_doc: Option<Pt>,
+    drag: Option<Drag>,
+    pub canvas_bounds: Option<Bounds<Pixels>>,
+    pub needs_fit: bool,
+    pub space_held: bool,
+    pub polygon_sides: u32,
+    pub file_path: Option<PathBuf>,
+    pub dirty: bool,
+    pub focus_handle: FocusHandle,
+    pub canvas_focus: FocusHandle,
+    // ----- Agent 对话 -----
+    pub cfg: LlmConfig,
+    pub cfg_path: Option<PathBuf>,
+    pub chat: Vec<ChatItem>,
+    /// 发给模型的历史消息（含系统提示词，由回合 Done 事件返回）。
+    pub chat_messages: Vec<Message>,
+    pub chat_input: Entity<InputState>,
+    pub chat_scroll: ScrollHandle,
+
+    pub agent_busy: bool,
+    pub agent_cancel: Option<Arc<AtomicBool>>,
+    /// Agent 回合开始前的文档，用于判断是否留下撤销记录。
+    pub agent_before: Option<Document>,
+    pub _subs: Vec<Subscription>,
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (cfg, cfg_path) = LlmConfig::load();
+        let chat_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("描述你想要的 logo，例如：用重叠圆阵设计一个咖啡品牌的极简标志，深蓝与金色")
+        });
+        let sub = cx.subscribe_in(&chat_input, window, |this, _state, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = ev {
+                this.chat_send(window, cx);
+            }
+        });
+        Self {
+            cfg,
+            cfg_path,
+            chat: Vec::new(),
+            chat_messages: Vec::new(),
+            chat_input,
+            chat_scroll: ScrollHandle::new(),
+
+            agent_busy: false,
+            agent_cancel: None,
+            agent_before: None,
+            _subs: vec![sub],
+            doc: samples::mandala(),
+            history: History::new(200),
+            view: CanvasView::new(),
+            tool: Tool::Select,
+            color: Rgb::new(0x1F_6F_EB),
+            show_guides: true,
+            selection: Vec::new(),
+            hover_face: None,
+            hover_shape: None,
+            mouse_doc: None,
+            drag: None,
+            canvas_bounds: None,
+            needs_fit: true,
+            space_held: false,
+            polygon_sides: 6,
+            file_path: None,
+            dirty: false,
+            focus_handle: cx.focus_handle(),
+            canvas_focus: cx.focus_handle(),
+        }
+    }
+
+    // ---------- 通用 ----------
+
+    /// 执行命令并自动记录撤销；无变化的命令不进栈。
+    pub fn run(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) -> Result<Outcome, String> {
+        if self.agent_busy {
+            window.push_notification(
+                Notification::error("Agent 正在设计，请等待完成或先停止"),
+                cx,
+            );
+            return Err("Agent 正在运行".into());
+        }
+        let before = self.doc.clone();
+        let result = self.doc.execute(cmd);
+        match &result {
+            Ok(o) if o.changed() => {
+                self.history.record(before);
+                self.dirty = true;
+            }
+            Ok(_) => {}
+            Err(e) => window.push_notification(Notification::error(e.clone()), cx),
+        }
+        self.sync_selection();
+        cx.notify();
+        result
+    }
+
+    pub(crate) fn sync_selection(&mut self) {
+        self.selection.retain(|id| self.doc.shape(*id).is_some());
+        self.hover_shape = self.hover_shape.filter(|id| self.doc.shape(*id).is_some());
+        self.hover_face = self
+            .hover_face
+            .filter(|&i| i < self.doc.arrangement.faces.len());
+    }
+
+    pub(crate) fn select_only(&mut self, id: ShapeId) {
+        self.selection.clear();
+        self.selection.push(id);
+    }
+
+    fn doc_pos(&self, position: Point<Pixels>) -> Option<Pt> {
+        let b = self.canvas_bounds?;
+        Some(self.view.to_doc(f32::from(position.x - b.origin.x), f32::from(position.y - b.origin.y)))
+    }
+
+    /// 光标附近（按屏幕像素容差）最上层的可见图形。
+    fn shape_at(&self, p: Pt) -> Option<ShapeId> {
+        let tol = self.view.tolerance(6.0);
+        let b = self.doc.bounds();
+        self.doc
+            .shapes
+            .iter()
+            .rev()
+            .filter(|s| s.visible)
+            .find(|s| s.geom.dist_to(b, p) <= tol)
+            .map(|s| s.id)
+    }
+
+    pub(crate) fn set_tool(&mut self, tool: Tool, _window: &mut Window, cx: &mut Context<Self>) {
+        self.tool = tool;
+        self.drag = None;
+        self.hover_face = None;
+        self.hover_shape = None;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = if cx.theme().is_dark() {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        Theme::change(mode, Some(window), cx);
+        cx.notify();
+    }
+
+    fn default_dir(&self) -> PathBuf {
+        self.file_path
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(dirs::document_dir)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn svg_text(&self) -> String {
+        crate::export::document_svg(&self.doc)
+    }
+
+    // ---------- 画布事件 ----------
+
+    fn on_canvas_prepaint(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.canvas_bounds = Some(bounds);
+        if self.needs_fit {
+            self.needs_fit = false;
+            self.view.fit(
+                self.doc.bounds(),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+                40.0,
+            );
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas_focus.focus(window, cx);
+        let Some(p) = self.doc_pos(ev.position) else {
+            return;
+        };
+        match ev.button {
+            MouseButton::Middle => {
+                self.drag = Some(Drag::Pan { last: ev.position });
+            }
+            MouseButton::Right => {
+                let _ = self.run(Command::Unfill { p }, window, cx);
+            }
+            MouseButton::Left if self.space_held || self.tool == Tool::Pan => {
+                self.drag = Some(Drag::Pan { last: ev.position });
+            }
+            MouseButton::Left => match self.tool {
+                Tool::Select => {
+                    if let Some(id) = self.shape_at(p) {
+                        if !self.selection.contains(&id) {
+                            if ev.modifiers.shift {
+                                self.selection.push(id);
+                            } else {
+                                self.select_only(id);
+                            }
+                        }
+                        let origin = self.doc.shape(id).map(|s| s.geom);
+                        self.drag = Some(Drag::MoveShape {
+                            id,
+                            origin: origin.unwrap_or(ShapeGeom::circle(p, 1.0)),
+                            start: p,
+                            recorded: false,
+                        });
+                    } else {
+                        self.selection.clear();
+                        let _ = self.run(Command::ToggleFill { p, color: self.color }, window, cx);
+                    }
+                }
+                Tool::Circle | Tool::Line | Tool::Polygon | Tool::Rect => {
+                    self.drag = Some(Drag::Draw { start: p, cur: p });
+                }
+                Tool::Pan => {}
+            },
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let p = self.doc_pos(ev.position);
+        self.mouse_doc = p;
+        let Some(p) = p else { return };
+        match &mut self.drag {
+            Some(Drag::Pan { last }) => {
+                self.view.pan(f32::from(ev.position.x - last.x), f32::from(ev.position.y - last.y));
+                *last = ev.position;
+            }
+            Some(Drag::Draw { cur, .. }) => {
+                *cur = p;
+            }
+            Some(Drag::MoveShape {
+                id,
+                origin,
+                start,
+                recorded,
+            }) => {
+                let id = *id;
+                if !*recorded && p.dist(*start) * self.view.scale > 2.0 {
+                    self.history.record(self.doc.clone());
+                    self.dirty = true;
+                    *recorded = true;
+                }
+                if *recorded {
+                    if let Some(cur) = self.doc.shape(id).map(|s| s.geom.center()) {
+                        let target = origin.center() + (p - *start);
+                        let d = target - cur;
+                        let _ = self.doc.execute(Command::MoveShape(id, Vc::new(d.x, d.y)));
+                    }
+                }
+            }
+            None => {
+                let shape = if self.tool == Tool::Select { self.shape_at(p) } else { None };
+                let face = if shape.is_none() && self.tool == Tool::Select {
+                    self.doc.face_at(p)
+                } else {
+                    None
+                };
+                if shape != self.hover_shape || face != self.hover_face {
+                    self.hover_shape = shape;
+                    self.hover_face = face;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let p = self.doc_pos(ev.position);
+        match self.drag.take() {
+            Some(Drag::Draw { start, cur }) => {
+                let cur = p.unwrap_or(cur);
+                if let Some(g) = rubber_geom(self.tool, start, cur, self.polygon_sides, ev.modifiers.shift) {
+                    let _ = self.run(Command::AddShape(g), window, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn on_hover(&mut self, hovered: &bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if !*hovered && self.drag.is_none() {
+            self.hover_face = None;
+            self.hover_shape = None;
+            self.mouse_doc = None;
+            cx.notify();
+        }
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.canvas_bounds else {
+            return;
+        };
+        let (mx, my) = (ev.position.x - b.origin.x, ev.position.y - b.origin.y);
+        match ev.delta {
+            // 滚轮向上（dy.y > 0）放大，向下缩小
+            ScrollDelta::Lines(dy) => {
+                let factor = 1.15f64.powf(dy.y as f64);
+                self.view.zoom_at(factor, f32::from(mx), f32::from(my));
+            }
+            ScrollDelta::Pixels(d) => self.view.pan(f32::from(d.x), f32::from(d.y)),
+        }
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            self.space_held = true;
+            cx.notify();
+        }
+    }
+
+    fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            self.space_held = false;
+            cx.notify();
+        }
+    }
+
+    // ---------- 动作 ----------
+
+    pub(crate) fn undo(&mut self, _: &Undo, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prev) = self.history.undo(self.doc.clone()) {
+            self.doc = prev;
+            self.dirty = true;
+            self.hover_face = None;
+            self.sync_selection();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn redo(&mut self, _: &Redo, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.history.redo(self.doc.clone()) {
+            self.doc = next;
+            self.dirty = true;
+            self.hover_face = None;
+            self.sync_selection();
+            cx.notify();
+        }
+    }
+
+    fn escape(&mut self, _: &Escape, _window: &mut Window, cx: &mut Context<Self>) {
+        self.drag = None;
+        self.selection.clear();
+        cx.notify();
+    }
+
+    pub(crate) fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.selection.clone();
+        if ids.is_empty() {
+            return;
+        }
+        for id in ids {
+            let _ = self.run(Command::RemoveShape(id), window, cx);
+        }
+    }
+
+    pub(crate) fn fit_view(&mut self, _: &FitView, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.canvas_bounds {
+            self.view.fit(self.doc.bounds(), f32::from(b.size.width), f32::from(b.size.height), 40.0);
+        }
+        cx.notify();
+    }
+
+    fn zoom(&mut self, factor: f64, cx: &mut Context<Self>) {
+        if let Some(b) = self.canvas_bounds {
+            self.view.zoom_at(factor, f32::from(b.size.width) / 2.0, f32::from(b.size.height) / 2.0);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_guides(&mut self, _: &ToggleGuides, _window: &mut Window, cx: &mut Context<Self>) {
+        self.show_guides = !self.show_guides;
+        cx.notify();
+    }
+
+    pub(crate) fn mirror(&mut self, horizontal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.selection.clone();
+        if ids.is_empty() {
+            return;
+        }
+        let _ = self.run(Command::MirrorShapes { ids, horizontal }, window, cx);
+    }
+
+    fn fill_similar(&mut self, _: &FillSimilar, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.mouse_doc else {
+            return;
+        };
+        let _ = self.run(Command::FillSimilar { p, color: self.color }, window, cx);
+    }
+
+    pub fn insert_pattern(&mut self, pat: crate::model::templates::Pattern, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.run(Command::AddPattern(pat), window, cx);
+    }
+
+    // ---------- 文件 ----------
+
+    pub(crate) fn new_document(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.history.record(self.doc.clone());
+        self.doc = Document::new(Default::default());
+        self.selection.clear();
+        self.hover_face = None;
+        self.file_path = None;
+        self.dirty = false;
+        self.needs_fit = true;
+        cx.notify();
+    }
+
+    pub(crate) fn open_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("打开 EasyLogo 项目".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, move |ws, window, cx| {
+                match project::load(&path) {
+                    Ok(doc) => {
+                        ws.history.record(ws.doc.clone());
+                        ws.doc = doc;
+                        ws.file_path = Some(path.clone());
+                        ws.selection.clear();
+                        ws.hover_face = None;
+                        ws.dirty = false;
+                        ws.needs_fit = true;
+                        window.push_notification(
+                            Notification::success(format!("已打开 {}", path.display())),
+                            cx,
+                        );
+                    }
+                    Err(e) => window.push_notification(Notification::error(e), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn save_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.file_path.clone() {
+            self.write_project(&path, window, cx);
+            return;
+        }
+        let dir = self.default_dir();
+        let rx = cx.prompt_for_new_path(&dir, Some(&format!("logo{}", project::PROJECT_EXT)));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |ws, window, cx| ws.write_project(&path, window, cx));
+        })
+        .detach();
+    }
+
+    fn write_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let mut path = path.to_path_buf();
+        if path.extension().map(|e| e != "json").unwrap_or(true) {
+            path.set_extension("easylogo.json");
+        }
+        match project::save(&self.doc, &path) {
+            Ok(()) => {
+                self.file_path = Some(path.clone());
+                self.dirty = false;
+                window.push_notification(
+                    Notification::success(format!("已保存 {}", path.display())),
+                    cx,
+                );
+            }
+            Err(e) => window.push_notification(Notification::error(e), cx),
+        }
+        cx.notify();
+    }
+
+    fn export_svg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.default_dir();
+        let rx = cx.prompt_for_new_path(&dir, Some("logo.svg"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut path))) = rx.await else {
+                return;
+            };
+            if path.extension().is_none() {
+                path.set_extension("svg");
+            }
+            let _ = this.update_in(cx, |ws, window, cx| {
+                match std::fs::write(&path, ws.svg_text()) {
+                    Ok(()) => window.push_notification(
+                        Notification::success(format!("已导出 {}", path.display())),
+                        cx,
+                    ),
+                    Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.default_dir();
+        let rx = cx.prompt_for_new_path(&dir, Some("logo.png"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut path))) = rx.await else {
+                return;
+            };
+            if path.extension().is_none() {
+                path.set_extension("png");
+            }
+            let _ = this.update_in(cx, |ws, window, cx| {
+                match crate::export::document_png(&ws.doc, 2048)
+                    .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => window.push_notification(
+                        Notification::success(format!("已导出 {}", path.display())),
+                        cx,
+                    ),
+                    Err(e) => window.push_notification(Notification::error(e), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn copy_svg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(self.svg_text()));
+        window.push_notification(Notification::success("SVG 已复制到剪贴板"), cx);
+    }
+}
+
+/// 橡皮筋拖拽出的图形；太小的拖动视为误触返回 None。
+fn rubber_geom(tool: Tool, start: Pt, cur: Pt, sides: u32, shift: bool) -> Option<ShapeGeom> {
+    let d = cur - start;
+    let len = d.len();
+    match tool {
+        Tool::Circle => (len >= 1.0).then(|| ShapeGeom::circle(start, len)),
+        Tool::Polygon => {
+            if len < 1.0 {
+                return None;
+            }
+            let mut deg = d.y.atan2(d.x).to_degrees();
+            if shift {
+                deg = (deg / 15.0).round() * 15.0;
+            }
+            Some(ShapeGeom::polygon(start, len, sides, deg))
+        }
+        Tool::Rect => {
+            let (mut w, mut h) = (d.x.abs(), d.y.abs());
+            if shift {
+                w = w.max(h);
+                h = w;
+            }
+            (w >= 1.0 && h >= 1.0).then(|| {
+                ShapeGeom::rect(start + Vc::new(d.x.signum() * w / 2.0, d.y.signum() * h / 2.0), w, h, 0.0)
+            })
+        }
+        Tool::Line => {
+            if len < 1.0 {
+                return None;
+            }
+            let mut end = cur;
+            if shift {
+                let mut deg = d.y.atan2(d.x).to_degrees();
+                deg = (deg / 45.0).round() * 45.0;
+                let r = deg.to_radians();
+                end = start + Vc::new(r.cos() * len, r.sin() * len);
+            }
+            Some(ShapeGeom::line(start, end))
+        }
+        _ => None,
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let canvas = self.render_canvas(cx);
+
+        v_flex()
+            .size_full()
+            .key_context("Workspace")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(|this, _: &NewDocument, window, cx| this.new_document(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenDocument, window, cx| this.open_document(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveDocument, window, cx| this.save_document(window, cx)))
+            .on_action(cx.listener(|this, _: &ExportSvg, window, cx| this.export_svg(window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPng, window, cx| this.export_png(window, cx)))
+            .on_action(cx.listener(|this, _: &CopySvg, window, cx| this.copy_svg(window, cx)))
+            .on_action(cx.listener(Self::toggle_guides))
+            .on_action(cx.listener(Self::fit_view))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1.25, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(0.8, cx)))
+            .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)))
+            .child(self.render_title_bar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                v_resizable("main")
+                    .child(
+                        resizable_panel()
+                            .child(
+                                div().size_full().child(
+                                h_resizable("row")
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(52.0))
+                                            .flex_none()
+                                            .child(self.render_tool_rail(cx)),
+                                    )
+                                    .child(canvas.into_any_element())
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(300.0))
+                                            .flex_none()
+                                            .child(self.render_inspector(cx)),
+                                    ),
+                                ),
+                            ),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(px(200.0))
+                            .flex_none()
+                            .child(self.render_chat(window, cx)),
+                    ),
+                ),
+            )
+    }
+}
+
+impl Workspace {
+    pub fn render_canvas(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let entity = cx.entity();
+        let theme = cx.theme();
+        let dark = theme.is_dark();
+        let opts = PaintOptions {
+            hover_face: self.hover_face,
+            selected: self.selection.clone(),
+            show_guides: self.show_guides,
+            rubber: match &self.drag {
+                Some(Drag::Draw { start, cur }) => {
+                    rubber_geom(self.tool, *start, *cur, self.polygon_sides, false)
+                }
+                _ => None,
+            },
+            canvas_bg: theme.sidebar,
+            guide: if dark {
+                Rgba { r: 0.49, g: 0.70, b: 1.0, a: 0.85 }
+            } else {
+                Rgba { r: 0.12, g: 0.44, b: 0.92, a: 0.85 }
+            },
+            guide_selected: Rgba { r: 0.96, g: 0.62, b: 0.04, a: 1.0 },
+            accent: Rgba { r: 0.96, g: 0.62, b: 0.04, a: 1.0 },
+            border: theme.border,
+        };
+        let cursor = match (self.drag.is_some(), self.tool, self.hover_shape) {
+            (true, _, _) | (false, Tool::Pan, _) => CursorStyle::ClosedHand,
+            (false, Tool::Select, Some(_)) => CursorStyle::PointingHand,
+            (false, Tool::Select, None) => CursorStyle::Arrow,
+            _ => CursorStyle::Crosshair,
+        };
+        let prepaint_entity = entity.clone();
+        let paint_entity = entity;
+        let canvas_focus = self.canvas_focus.clone();
+
+        div()
+            .id("canvas")
+            .key_context("Canvas")
+            .track_focus(&canvas_focus)
+            .occlude()
+            .size_full()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_hover(cx.listener(Self::on_hover))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
+            .on_action(cx.listener(|this, _: &SelectTool, window, cx| this.set_tool(Tool::Select, window, cx)))
+            .on_action(cx.listener(|this, _: &CircleTool, window, cx| this.set_tool(Tool::Circle, window, cx)))
+            .on_action(cx.listener(|this, _: &LineTool, window, cx| this.set_tool(Tool::Line, window, cx)))
+            .on_action(cx.listener(|this, _: &PolygonTool, window, cx| this.set_tool(Tool::Polygon, window, cx)))
+            .on_action(cx.listener(|this, _: &RectTool, window, cx| this.set_tool(Tool::Rect, window, cx)))
+            .on_action(cx.listener(|this, _: &PanTool, window, cx| this.set_tool(Tool::Pan, window, cx)))
+            .on_action(cx.listener(Self::delete_selected))
+            .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(|this, _: &MirrorHorizontal, window, cx| this.mirror(true, window, cx)))
+            .on_action(cx.listener(|this, _: &MirrorVertical, window, cx| this.mirror(false, window, cx)))
+            .on_action(cx.listener(Self::fill_similar))
+            .child(canvas(
+                move |bounds, _window, cx| {
+                    prepaint_entity.update(cx, |ws, cx| ws.on_canvas_prepaint(bounds, cx));
+                    bounds
+                },
+                move |_, bounds, window, cx| {
+                    let ws = paint_entity.read(cx);
+                    // 视图变换是相对画布左上角的，绘制时要加上画布在窗口中的位置
+                    let mut to_px = ws.view.to_px();
+                    to_px.ox += f32::from(bounds.origin.x);
+                    to_px.oy += f32::from(bounds.origin.y);
+                    paint_canvas(window, bounds, &ws.doc, &opts, to_px);
+                },
+            )
+            .size_full())
+    }
+}
