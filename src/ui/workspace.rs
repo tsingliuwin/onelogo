@@ -760,7 +760,7 @@ impl Render for Workspace {
                                 h_resizable("row")
                                     .child(
                                         resizable_panel()
-                                            .size(px(236.0))
+                                            .size(px(200.0))
                                             .flex_none()
                                             // 条件增删子面板会让分组内部的面板槽位错位，
                                             // 布局炸开（检查器占满整个窗口）；
@@ -771,7 +771,7 @@ impl Render for Workspace {
                                     .child(canvas.into_any_element())
                                     .child(
                                         resizable_panel()
-                                            .size(px(300.0))
+                                            .size(px(256.0))
                                             .flex_none()
                                             .child(self.render_inspector(cx)),
                                     ),
