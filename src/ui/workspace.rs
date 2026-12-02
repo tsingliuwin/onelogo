@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{h_resizable, resizable_panel, v_flex, ActiveTheme, Theme, ThemeMode, WindowExt};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::sync::atomic::AtomicBool;
 use std::rc::Rc;
@@ -117,6 +118,8 @@ pub struct Workspace {
     // ----- Agent 对话 -----
     pub cfg: LlmConfig,
     pub cfg_path: Option<PathBuf>,
+    /// 对话面板简易模式（画布底部胶囊输入）。
+    pub chat_simple: bool,
     pub chat: Vec<ChatItem>,
     /// 发给模型的历史消息（由回合 Done 事件返回，不含系统提示词）。
     pub chat_messages: Vec<Message>,
@@ -169,6 +172,7 @@ impl Workspace {
         let mut ws = Self {
             cfg,
             cfg_path,
+            chat_simple: app_state.chat_simple,
             chat: Vec::new(),
             chat_messages: Vec::new(),
             chat_summary: None,
@@ -819,6 +823,8 @@ impl Render for Workspace {
                                 resizable_panel()
                                     .size(px(280.0))
                                     .flex_none()
+                                    // 简易模式：右侧整栏收起，对话改为画布底部的胶囊输入
+                                    .visible(!self.chat_simple)
                                     .child(self.render_chat(window, cx)),
                             ),
                     ),
@@ -911,5 +917,7 @@ impl Workspace {
             .child(self.render_props_panel(cx))
             // 缩放悬浮条：画布右下角
             .child(self.render_zoom_bar(cx))
+            // 简易对话模式：底部悬浮胶囊输入 + 上方一行流式输出
+            .when(self.chat_simple, |d| d.child(self.render_simple_chat(cx)))
     }
 }

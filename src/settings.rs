@@ -28,6 +28,9 @@ pub struct Settings {
     pub workspaces: Vec<PathBuf>,
     #[serde(default = "default_true")]
     pub show_files: bool,
+    /// 对话面板简易模式：画布下方悬浮胶囊输入框，而不是右侧整栏。
+    #[serde(default)]
+    pub chat_simple: bool,
     /// 外观：浅色 / 深色 / 跟随系统。默认浅色，和之前的Behavior一致。
     #[serde(default)]
     pub theme: ThemeSetting,
@@ -51,6 +54,7 @@ impl Default for Settings {
             llm: LlmConfig::default(),
             workspaces: vec![files::default_dir()],
             show_files: true,
+            chat_simple: false,
             theme: ThemeSetting::Light,
         }
     }

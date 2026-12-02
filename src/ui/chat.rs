@@ -494,4 +494,91 @@ impl Workspace {
             .child(body)
             .child(input)
     }
+
+    /// 简易模式：画布底部悬浮的胶囊输入框（单行外观，输入多行时自动加高），
+    /// 上方一行实时显示流式输出 / 执行中的工具 / 错误。共享同一个输入框状态与发送逻辑。
+    pub fn render_simple_chat(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, popover, muted, danger) = (
+            theme.border,
+            theme.popover,
+            theme.muted_foreground,
+            theme.danger,
+        );
+        let busy = self.agent_busy;
+
+        // 上方一行：最近的活动。流式文字 > 执行中的工具 > 错误 > 思考中
+        let status: Option<(String, bool)> = match self.chat.last() {
+            Some(ChatItem::Assistant { text, streaming: true }) if !text.is_empty() => {
+                Some((text.clone(), false))
+            }
+            Some(ChatItem::Tool { name, ok: None, .. }) => {
+                Some((format!("正在执行 {name}…"), false))
+            }
+            Some(ChatItem::Error(e)) => Some((e.clone(), true)),
+            _ if busy => Some(("正在思考…".to_string(), false)),
+            _ => None,
+        };
+
+        let entity = cx.entity();
+        let send = if busy {
+            InputGroupButton::new("simple-chat-send")
+                .icon(Icon::new(Lucide::Square))
+                .tooltip("停止 (Esc)")
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |ws, cx| ws.chat_stop(window, cx));
+                })
+        } else {
+            InputGroupButton::new("simple-chat-send")
+                .icon(Icon::new(Lucide::SendHorizontal))
+                .tooltip("发送 (Enter)")
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |ws, cx| ws.chat_send(window, cx));
+                })
+        };
+
+        // 胶囊输入框：与缩放条同款浮层质感；发送按钮在框内右端
+        let input = InputGroup::new("simple-chat-input")
+            .w(px(520.0))
+            .focus_ring(false)
+            .border_1()
+            .border_color(border)
+            .rounded_full()
+            .bg(popover.opacity(0.95))
+            .shadow_md()
+            .input(Textarea::new(&self.chat_input).min_h(px(22.0)).max_h(px(120.0)))
+            .addon(
+                InputGroupAddon::new("simple-send")
+                    .align(InputGroupAddonAlignment::InlineEnd)
+                    .child(send),
+            );
+
+        v_flex()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(12.0))
+            .items_center()
+            .gap_1()
+            .px_4()
+            .when_some(status, |d, (text, is_err)| {
+                d.child(
+                    div()
+                        .max_w(px(560.0))
+                        .px_3()
+                        .py(px(3.0))
+                        .rounded(px(8.0))
+                        .bg(popover.opacity(0.9))
+                        .text_xs()
+                        .text_color(if is_err { danger } else { muted })
+                        .truncate()
+                        .child(text),
+                )
+            })
+            .child(input)
+            // 事件不漏到画布（同顶部工具栏 / 缩放条）
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+    }
 }

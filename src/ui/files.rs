@@ -105,6 +105,8 @@ pub struct AppState {
     /// 并排展示的工作区根目录。
     pub workspaces: Vec<PathBuf>,
     pub show_files: bool,
+    /// 对话面板简易模式。
+    pub chat_simple: bool,
 }
 
 impl AppState {
@@ -113,6 +115,7 @@ impl AppState {
         AppState {
             workspaces: s.workspaces,
             show_files: s.show_files,
+            chat_simple: s.chat_simple,
         }
     }
 
@@ -121,6 +124,7 @@ impl AppState {
         let mut s = crate::settings::Settings::load();
         s.workspaces = self.workspaces.clone();
         s.show_files = self.show_files;
+        s.chat_simple = self.chat_simple;
         s.save();
     }
 }
@@ -314,6 +318,14 @@ impl Workspace {
     pub fn toggle_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.show_files = !self.show_files;
         self.app_state.show_files = self.show_files;
+        self.app_state.save();
+        cx.notify();
+    }
+
+    /// 切换对话面板：整栏 ↔ 简易模式（画布底部胶囊输入）。
+    pub fn toggle_chat_mode(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_simple = !self.chat_simple;
+        self.app_state.chat_simple = self.chat_simple;
         self.app_state.save();
         cx.notify();
     }
