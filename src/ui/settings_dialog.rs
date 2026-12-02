@@ -318,53 +318,54 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
         }
     };
 
-    v_flex()
+    // 左侧导航通顶：从弹窗顶边一直到底边；标题行只在右侧内容列内
+    h_flex()
         .w_full()
-        // 标题行：左边标题，右边「打开配置文件」；再右边是弹窗自带的关闭按钮
+        .items_start()
         .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .pl(px(24.0))
-                .pr(px(40.0))
+            v_flex()
+                .w(px(NAV_W))
+                .h_full()
+                .flex_shrink_0()
+                .p_2()
                 .pt(px(16.0))
-                .pb(px(8.0))
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("设置"),
-                )
-                .child(
-                    Button::new("settings-open-file")
-                        .outline()
-                        .small()
-                        .label("打开配置文件")
-                        .on_click({
-                            let entity = entity.clone();
-                            move |_, _, cx| entity.update(cx, |ws, cx| ws.open_settings_file(cx))
-                        }),
-                ),
+                .gap_0p5()
+                .bg(nav_bg)
+                .rounded_tl(radius)
+                .rounded_bl(radius)
+                .child(nav_item("nav-general", "通用", Lucide::Settings, page_now == SettingsPage::General, entity.clone(), SettingsPage::General))
+                .child(nav_item("nav-model", "模型", Lucide::Sparkles, page_now == SettingsPage::Model, entity.clone(), SettingsPage::Model))
+                .child(nav_item("nav-about", "关于", Lucide::Info, page_now == SettingsPage::About, entity.clone(), SettingsPage::About)),
         )
         .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                // 左侧导航：浅灰底和右侧区分，不画分割线；选中项另有灰底圆角。
-                // 导航紧贴弹窗左缘，两个角跟随弹窗圆角
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                // 标题行：左边标题，右边「打开配置文件」；再右边是弹窗自带的关闭按钮
                 .child(
-                    v_flex()
-                        .w(px(NAV_W))
-                        .h_full()
-                        .flex_shrink_0()
-                        .p_2()
-                        .gap_0p5()
-                        .bg(nav_bg)
-                        .rounded_tl(radius)
-                        .rounded_bl(radius)
-                        .child(nav_item("nav-general", "通用", Lucide::Settings, page_now == SettingsPage::General, entity.clone(), SettingsPage::General))
-                        .child(nav_item("nav-model", "模型", Lucide::Sparkles, page_now == SettingsPage::Model, entity.clone(), SettingsPage::Model))
-                        .child(nav_item("nav-about", "关于", Lucide::Info, page_now == SettingsPage::About, entity.clone(), SettingsPage::About)),
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .pl(px(24.0))
+                        .pr(px(40.0))
+                        .pt(px(16.0))
+                        .pb(px(8.0))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("设置"),
+                        )
+                        .child(
+                            Button::new("settings-open-file")
+                                .outline()
+                                .small()
+                                .label("打开配置文件")
+                                .on_click({
+                                    let entity = entity.clone();
+                                    move |_, _, cx| entity.update(cx, |ws, cx| ws.open_settings_file(cx))
+                                }),
+                        ),
                 )
                 .child(match page_now {
                     SettingsPage::General => page("通用", body),
