@@ -568,32 +568,37 @@ impl Workspace {
                     .child(send),
             );
 
-        v_flex()
+        // 外层只负责居中定位，本身不注册任何鼠标事件（无 hitbox），
+        // 不会挡住旁边的缩放条；事件拦截放在内层实际内容区域上。
+        h_flex()
             .absolute()
             .left_0()
             .right_0()
             .bottom(px(12.0))
-            .items_center()
-            .gap_1()
-            .px_4()
-            .when_some(status, |d, (text, is_err)| {
-                d.child(
-                    div()
-                        .max_w(px(560.0))
-                        .px_3()
-                        .py(px(3.0))
-                        .rounded(px(8.0))
-                        .bg(popover.opacity(0.9))
-                        .text_xs()
-                        .text_color(if is_err { danger } else { muted })
-                        .truncate()
-                        .child(text),
-                )
-            })
-            .child(input)
-            // 事件不漏到画布（同顶部工具栏 / 缩放条）
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .justify_center()
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .when_some(status, |d, (text, is_err)| {
+                        d.child(
+                            div()
+                                .max_w(px(560.0))
+                                .px_3()
+                                .py(px(3.0))
+                                .rounded(px(8.0))
+                                .bg(popover.opacity(0.9))
+                                .text_xs()
+                                .text_color(if is_err { danger } else { muted })
+                                .truncate()
+                                .child(text),
+                        )
+                    })
+                    .child(input)
+                    // 事件不漏到画布（同顶部工具栏 / 缩放条），只覆盖胶囊实际区域
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation()),
+            )
     }
 }
