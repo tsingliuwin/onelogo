@@ -717,24 +717,13 @@ impl Workspace {
                     .child(Icon::new(Lucide::FilePlus).small().text_color(muted)),
             )
             .child(
-                v_flex()
+                div()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_ellipsis()
-                            .child("未命名草稿"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("在下方对话里说出需求，即自动命名并保存到这里"),
-                    ),
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_ellipsis()
+                    .child("新Logo"),
             )
             .into_any_element()
     }

@@ -41,7 +41,7 @@ impl Workspace {
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
             .unwrap_or_else(|| {
                 if self.draft_dir.is_some() {
-                    "未命名草稿".to_string()
+                    "新Logo".to_string()
                 } else {
                     "未命名".to_string()
                 }
