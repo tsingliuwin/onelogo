@@ -42,6 +42,9 @@ impl Workspace {
                     .items_center()
                     .gap_1()
                     .pr(px(4.0))
+                    // 标题栏整体是窗口拖动区，Windows 会把落在其中的点击当成拖动窗口的
+                    // 按键吞掉；给按钮组加遮挡声明，这一块才按普通点击处理
+                    .occlude()
                     .child(
                         Button::new("tb-settings")
                             .ghost()

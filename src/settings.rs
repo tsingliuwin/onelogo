@@ -28,6 +28,17 @@ pub struct Settings {
     pub workspaces: Vec<PathBuf>,
     #[serde(default = "default_true")]
     pub show_files: bool,
+    /// 外观：浅色 / 深色 / 跟随系统。默认浅色，和之前的Behavior一致。
+    #[serde(default)]
+    pub theme: ThemeSetting,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeSetting {
+    #[default]
+    Light,
+    Dark,
+    System,
 }
 
 fn default_true() -> bool {
@@ -40,6 +51,7 @@ impl Default for Settings {
             llm: LlmConfig::default(),
             workspaces: vec![files::default_dir()],
             show_files: true,
+            theme: ThemeSetting::Light,
         }
     }
 }

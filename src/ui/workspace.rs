@@ -164,7 +164,7 @@ impl Workspace {
                 this.chat_send(window, cx);
             }
         });
-        Self {
+        let mut ws = Self {
             cfg,
             cfg_path,
             chat: Vec::new(),
@@ -207,7 +207,15 @@ impl Workspace {
             rename_sub: None,
             settings_page: crate::ui::settings_dialog::SettingsPage::Model,
             settings_form: None,
-        }
+        };
+        // 启动时按设置应用外观；「跟随系统」时监听系统外观变化
+        ws.apply_theme(window, cx);
+        let entity = cx.entity();
+        let appearance_sub = window.observe_window_appearance(move |window, cx| {
+            entity.update(cx, |ws, cx| ws.apply_theme(window, cx));
+        });
+        ws._subs.push(appearance_sub);
+        ws
     }
 
     // ---------- 通用 ----------
@@ -280,12 +288,42 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = if cx.theme().is_dark() {
-            ThemeMode::Light
+        // 标题栏按钮在浅色 / 深色之间切换，并把设置改成对应的具体模式
+        let setting = if cx.theme().is_dark() {
+            crate::settings::ThemeSetting::Light
         } else {
-            ThemeMode::Dark
+            crate::settings::ThemeSetting::Dark
         };
-        Theme::change(mode, Some(window), cx);
+        self.set_theme_setting(setting, window, cx);
+    }
+
+    /// 用户在设置里选择外观：保存并立即应用。
+    pub fn set_theme_setting(
+        &mut self,
+        setting: crate::settings::ThemeSetting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = crate::settings::Settings::load();
+        settings.theme = setting;
+        settings.save();
+        self.apply_theme(window, cx);
+    }
+
+    /// 按当前设置（含系统外观）应用主题。
+    pub fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let setting = crate::settings::Settings::load().theme;
+        let dark = match setting {
+            crate::settings::ThemeSetting::Light => false,
+            crate::settings::ThemeSetting::Dark => true,
+            crate::settings::ThemeSetting::System => {
+                matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+            }
+        };
+        let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+        if cx.theme().is_dark() != dark {
+            Theme::change(mode, Some(window), cx);
+        }
         cx.notify();
     }
 
