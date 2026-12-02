@@ -7,9 +7,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme, Icon, IndexPath, Selectable, Sizable, WindowExt,
-};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IndexPath, Sizable, WindowExt};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::agent::config::LlmConfig;
@@ -132,6 +131,7 @@ fn input_box(state: &Entity<InputState>, width: f32) -> impl IntoElement {
     div().w(px(width)).child(Input::new(state).small())
 }
 
+/// 导航行：内容居左；选中项白底圆角、无边框。
 fn nav_item(
     id: &'static str,
     label: &'static str,
@@ -139,21 +139,28 @@ fn nav_item(
     selected: bool,
     entity: Entity<Workspace>,
     page: SettingsPage,
+    cx: &App,
 ) -> AnyElement {
-    Button::new(id)
-        .ghost()
-        .h(px(36.0))
+    let theme = cx.theme();
+    div()
+        .id(id)
         .w_full()
-        .justify_start()
-        .icon(Icon::new(icon))
-        .label(label)
-        .selected(selected)
+        .h(px(36.0))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(theme.background))
         .on_click(move |_, _, cx| {
             entity.update(cx, |ws, cx| {
                 ws.settings_page = page;
                 cx.notify();
             })
         })
+        .child(Icon::new(icon))
+        .child(div().text_sm().child(label))
         .into_any_element()
 }
 
@@ -404,10 +411,10 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
                 .border_color(border)
                 .rounded_tl(radius)
                 .rounded_bl(radius)
-                .child(nav_item("nav-general", "通用", Lucide::Settings, page_now == SettingsPage::General, entity.clone(), SettingsPage::General))
-                .child(nav_item("nav-model", "模型", Lucide::Sparkles, page_now == SettingsPage::Model, entity.clone(), SettingsPage::Model))
+                .child(nav_item("nav-general", "通用", Lucide::Settings, page_now == SettingsPage::General, entity.clone(), SettingsPage::General, cx))
+                .child(nav_item("nav-model", "模型", Lucide::Sparkles, page_now == SettingsPage::Model, entity.clone(), SettingsPage::Model, cx))
                 .child(div().h_px().w_full().bg(border).my_1())
-                .child(nav_item("nav-about", "关于", Lucide::Info, page_now == SettingsPage::About, entity.clone(), SettingsPage::About)),
+                .child(nav_item("nav-about", "关于", Lucide::Info, page_now == SettingsPage::About, entity.clone(), SettingsPage::About, cx)),
         )
         .child(
             v_flex()
