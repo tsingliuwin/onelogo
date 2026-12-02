@@ -217,7 +217,8 @@ impl Workspace {
     pub fn render_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = window;
         let theme = cx.theme();
-        let (muted, bg) = (theme.muted_foreground, theme.background);
+        // 面板用画布同款浅灰底，输入框用白色，靠颜色区分，不需要边框
+        let (muted, bg, input_bg) = (theme.muted_foreground, theme.sidebar, theme.background);
         let busy = self.agent_busy;
         let configured = self.cfg.is_configured();
 
@@ -341,6 +342,8 @@ impl Workspace {
             InputGroup::new("chat-input")
                 .w_full()
                 .focus_ring(false)
+                .border_0()
+                .bg(input_bg)
                 .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0)))
                 .addon(
                     InputGroupAddon::new("chat-send-row")
