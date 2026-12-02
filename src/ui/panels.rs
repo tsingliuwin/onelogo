@@ -291,7 +291,6 @@ impl Workspace {
     }
 
     pub fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
         let list_hover = cx.theme().list_hover;
         let list_active = cx.theme().list_active;
         let border_color = cx.theme().border;
@@ -468,8 +467,7 @@ impl Workspace {
             .overflow_y_scrollbar()
             .p_3()
             .gap_3()
-            .border_l_1()
-            .border_color(border)
+            .bg(cx.theme().background)
             .child(self.heading("当前填色", cx))
             .child(swatches)
             .child(

@@ -7,6 +7,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme, Theme, ThemeMode, WindowExt};
 use gpui_kit::*;
 use std::sync::atomic::AtomicBool;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::agent::config::LlmConfig;
@@ -757,7 +758,10 @@ impl Render for Workspace {
                         resizable_panel()
                             .child(
                                 div().size_full().child(
-                                h_resizable("row")
+                                // 分隔条不画线：命中区、光标、拖动都在，只去掉 1px 发丝线
+                                h_resizable("row").with_handle_appearance(Rc::new(
+                                    |_handle, _window, _cx| Some(div().into_any_element()),
+                                ))
                                     .child(
                                         resizable_panel()
                                             .size(px(200.0))

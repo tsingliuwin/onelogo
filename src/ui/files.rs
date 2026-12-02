@@ -504,7 +504,7 @@ impl Workspace {
 
     pub fn render_files(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted, bg) = (theme.border, theme.muted_foreground, theme.background);
+        let (muted, bg) = (theme.muted_foreground, theme.background);
         let ws_count = self.trees.len();
 
         // 没有顶部工具条：工作区行的右键菜单承担 新建/删除/刷新
@@ -546,12 +546,11 @@ impl Workspace {
                 .into_any_element()
         };
 
+        // 无分割线：靠背景色与画布区分
         v_flex()
             .size_full()
             .min_w_0()
             .bg(bg)
-            .border_r_1()
-            .border_color(border)
             .child(body)
     }
 
