@@ -3,14 +3,20 @@
 
 use crate::agent::config::LlmConfig;
 use crate::agent::llm::{AssistantTurn, LlmEvent, Message};
+use crate::agent::session_store;
 use crate::agent::{prompt, tools};
 use crate::model::Document;
 use futures::channel::mpsc::UnboundedSender;
 use serde_json::Value;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// 限制保留多少条历史消息（不含系统提示词），避免请求体无限增长。
-pub const MAX_HISTORY_MESSAGES: usize = 24;
+/// 历史消息的硬上限（兜底；正常情况下压缩会先接管）。
+pub const MAX_HISTORY_MESSAGES: usize = 64;
+/// 活跃历史超过多少条时触发压缩。
+pub const COMPACT_AFTER: usize = 40;
+/// 压缩后保留的近期消息条数。
+pub const COMPACT_KEEP: usize = 16;
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
@@ -28,18 +34,27 @@ pub enum AgentEvent {
     DocChanged(Document),
     /// 进度提示（如限流重试），聊天面板显示为一行灰字。
     Notice(String),
-    /// 回合结束，返回完整消息列表（含系统提示词），供下一轮作为历史。
+    /// 回合结束，返回完整消息列表（含系统提示词），供下一轮作为历史；
+    /// summary 为压缩后的早期对话摘要。
     Done {
         messages: Vec<Message>,
         cancelled: bool,
+        summary: Option<String>,
     },
     Error(String),
 }
 
+#[derive(Default)]
 pub struct TurnInput {
     pub user_message: String,
     /// 之前的对话历史（不含系统提示词）。
     pub history: Vec<Message>,
+    /// 先前压缩出的早期对话摘要，会并入系统提示词。
+    pub summary: Option<String>,
+    /// 会话落盘的 logo 文件路径；None（草稿未落盘）时不写会话文件。
+    pub doc_path: Option<std::path::PathBuf>,
+    /// 活跃历史超过多少条触发压缩；None 用 [`COMPACT_AFTER`]（测试可注入小值）。
+    pub compact_after: Option<usize>,
 }
 
 /// 发请求的函数：真实实现为 `llm::request_blocking`，测试可注入假实现。
@@ -103,9 +118,26 @@ pub fn run_turn(
     let send = |ev: AgentEvent| {
         let _ = tx.unbounded_send(ev);
     };
-    let mut messages = vec![Message::system(prompt::SYSTEM_PROMPT)];
-    messages.extend(input.history);
+    let mut summary = input.summary;
+    let mut history = input.history;
+    // 上下文过长：把早期消息压缩成摘要（失败则回退截断，会话文件仍保留完整历史）
+    let threshold = input.compact_after.unwrap_or(COMPACT_AFTER);
+    if history.len() > threshold {
+        compact(cfg, &mut history, &mut summary, input.doc_path.as_deref(), &send, request);
+    }
+    let mut messages = vec![Message::system(&prompt::system_prompt_with(summary.as_deref()))];
+    messages.extend(history);
+    // 本回合新增的消息（用户消息 + 助手/工具往返）从这里开始，结束时追加进会话文件
+    let persist_from = messages.len();
     messages.push(Message::user(&input.user_message));
+    // 落盘本回合新增消息；失败只提醒，不影响对话
+    let persist = |messages: &[Message]| {
+        if let Some(path) = input.doc_path.as_deref() {
+            if let Err(e) = session_store::append(path, &messages[persist_from..]) {
+                send(AgentEvent::Notice(format!("会话保存失败：{e}")));
+            }
+        }
+    };
     let schemas = tools::schemas();
     let mut doc = doc;
 
@@ -133,17 +165,21 @@ pub fn run_turn(
         }
         messages.push(turn.to_message());
         if turn.tool_calls.is_empty() {
+            persist(&messages);
             send(AgentEvent::Done {
                 messages,
                 cancelled: false,
+                summary,
             });
             return;
         }
         for call in turn.tool_calls {
             if cancel.load(Ordering::Relaxed) {
+                persist(&messages);
                 send(AgentEvent::Done {
                     messages,
                     cancelled: true,
+                    summary,
                 });
                 return;
             }
@@ -168,10 +204,72 @@ pub fn run_turn(
             messages.push(Message::tool(&call.id, payload.to_string()));
         }
     }
+    persist(&messages);
     send(AgentEvent::Error(format!(
         "已达到单轮最大工具调用次数（{}），请继续描述下一步。",
         cfg.max_tool_rounds
     )));
+}
+
+/// 压缩：把旧消息请求模型总结为一条摘要（并入旧摘要），保留近期消息。
+/// 摘要请求失败时回退为直接截断。会话文件里 append 一条 summary 行 + 保留消息。
+fn compact(
+    cfg: &LlmConfig,
+    history: &mut Vec<Message>,
+    summary: &mut Option<String>,
+    doc_path: Option<&Path>,
+    send: &dyn Fn(AgentEvent),
+    request: &RequestFn<'_>,
+) {
+    // 至少压掉一半，避免反复触发
+    let keep = COMPACT_KEEP.min(history.len() / 2).max(1);
+    let split = history.len() - keep;
+    let (old, recent) = history.split_at(split);
+    let mut msgs = vec![Message::system(
+        "把下面这段 logo 设计对话压缩成一段简洁的中文摘要：保留用户的核心需求、已经确定的构图与配色、尚未完成的调整。直接输出摘要正文。",
+    )];
+    msgs.extend(old.iter().cloned());
+    if let Some(s) = summary.as_deref() {
+        msgs.push(Message::user(&format!("（先前已有摘要，请合并）{s}")));
+    }
+    let summarized = request(cfg, &msgs, &Value::Null)
+        .ok()
+        .map(collect_text)
+        .filter(|t| !t.trim().is_empty());
+    match summarized {
+        Some(text) => {
+            *summary = Some(text.trim().to_string());
+            *history = recent.to_vec();
+            if let Some(path) = doc_path {
+                let _ = session_store::append_compaction(path, summary.as_deref().unwrap());
+                let _ = session_store::append(path, history);
+            }
+            send(AgentEvent::Notice(format!("已将 {split} 条早期对话压缩为摘要")));
+        }
+        None => {
+            *history = recent.to_vec();
+            send(AgentEvent::Notice(format!(
+                "上下文过长，已截断 {split} 条早期消息（会话文件中仍保留完整历史）"
+            )));
+        }
+    }
+}
+
+/// 从一次回复的事件里取出全部文字。
+fn collect_text(events: Vec<LlmEvent>) -> String {
+    let mut text = String::new();
+    for ev in events {
+        match ev {
+            LlmEvent::Delta(s) => text.push_str(&s),
+            LlmEvent::Done(turn) => {
+                if !turn.text.is_empty() {
+                    text = turn.text;
+                }
+            }
+            LlmEvent::Error(_) => {}
+        }
+    }
+    text
 }
 
 /// 启动一回合到独立线程，返回事件接收端。

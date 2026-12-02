@@ -10,6 +10,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, WindowExt}
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::agent::session_store;
 use crate::export::project;
 use crate::model::files::{self, FileNode, PROJECT_EXT, THUMB_SIZE};
 use crate::model::{Document, History};
@@ -195,15 +196,26 @@ impl Workspace {
 
     /// 打开一个项目文件：文件在某个工作区里时只展开祖先并刷新，
     /// 不在任何工作区时把所在文件夹加为新工作区。草稿画布被切换走即丢弃（不进撤销栈）。
+    /// 会话历史从 `~/.onelogo/sessions` 读取；旧版本写进文档的 `chat` 键自动迁移过去。
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match project::load_with_chat(path) {
-            Ok((doc, chat_messages)) => {
+            Ok((doc, legacy_chat)) => {
                 if self.draft_dir.is_none() {
                     self.history.record(self.doc.clone());
                 }
                 self.doc = doc;
-                self.chat_messages = chat_messages;
-                self.chat = crate::ui::chat::items_from_messages(&self.chat_messages);
+                // 会话：优先 sessions 目录；为空且旧文档带 chat 键 → 迁移
+                let mut session = session_store::load(path);
+                if session.summary.is_none() && session.messages.is_empty() && !legacy_chat.is_empty() {
+                    let _ = session_store::rewrite(path, &legacy_chat);
+                    session = session_store::load(path);
+                }
+                self.chat_messages = session.messages;
+                self.chat_summary = session.summary.clone();
+                self.chat = crate::ui::chat::items_from_messages_with_summary(
+                    &self.chat_messages,
+                    session.summary,
+                );
                 self.file_path = Some(path.to_path_buf());
                 self.draft_dir = None;
                 self.auto_save = false;
@@ -244,6 +256,7 @@ impl Workspace {
         self.history = History::new(200);
         self.chat.clear();
         self.chat_messages.clear();
+        self.chat_summary = None;
         self.file_path = None;
         self.dirty = false;
         self.draft_dir = Some(dir.clone());
@@ -400,7 +413,9 @@ impl Workspace {
     }
 
     /// 路径改名后同步内存里引用它的位置：当前文件、草稿目录、展开集合。
+    /// 会话文件跟着改名，历史得以延续。
     fn after_path_moved(&mut self, old: &Path, new: &Path) {
+        session_store::rename_doc(old, new);
         let remap = |p: &Path| match p.strip_prefix(old) {
             Ok(rest) => new.join(rest),
             Err(_) => p.to_path_buf(),
@@ -443,6 +458,7 @@ impl Workspace {
     fn delete_logo_confirmed(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match std::fs::remove_file(path) {
             Ok(()) => {
+                session_store::remove(path);
                 // 正在编辑的就是它：画布保留，变成未保存状态
                 if self.file_path.as_ref() == Some(&path.to_path_buf()) {
                     self.file_path = None;
@@ -486,6 +502,12 @@ impl Workspace {
     fn delete_group_confirmed(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match std::fs::remove_dir_all(path) {
             Ok(()) => {
+                // 分组里的每个 logo 的会话文件一并删除
+                for node in files::list_tree(path, 0) {
+                    if !node.is_dir {
+                        session_store::remove(&node.path);
+                    }
+                }
                 let inside = |p: &Path| p.starts_with(path);
                 if self.file_path.as_ref().is_some_and(|f| inside(f)) {
                     self.file_path = None;

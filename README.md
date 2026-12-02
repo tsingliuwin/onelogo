@@ -102,7 +102,10 @@ onelogo --png 项目.onelogo.json logo.png 1024
 
 在右侧对话面板输入需求（Enter 发送，Shift+Enter 换行；输入框随内容自动增高）。如果当前画布是文件夹里「新建 logo」开的草稿，
 发出第一句话时会自动落成文件并用你的描述命名，Agent 每改完一回自动写回。
-**会话历史随文件保存**：对话消息（含工具调用与结果）存进 `.onelogo.json` 的 `chat` 键，重新打开 logo 时恢复到聊天面板，后续对话继续以它为上下文。
+**会话历史单独保存**：每个 logo 的对话存在 `~/.onelogo/sessions/<路径哈希>.jsonl`（一行一条消息，追加写），与文档数据分离；
+重新打开 logo 时恢复到聊天面板，后续对话继续以它为上下文。logo 重命名/删除时会话文件同步改名/删除；
+旧版本写进 `.onelogo.json` 的 `chat` 键会自动迁移。历史超过 40 条时自动把早期消息压缩成一条摘要
+（并入系统提示词，聊天面板顶部显示摘要块）；摘要请求失败则回退为截断，完整历史仍留在会话文件里。
 Agent 的工具：`add_circle / add_rect / add_polygon / add_line / add_pattern`
 （构图模板）、`list_shapes / list_regions`（每个区域给出内部代表点）、`fill_region / fill_similar / unfill_region /
 set_fill_color / set_background`、`move_shape / rotate_shape / scale_shape / remove_shape / mirror_shapes`、

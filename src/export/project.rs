@@ -1,4 +1,6 @@
-//! 项目文件（.onelogo.json）读写：文档 + 会话历史（`chat` 键，旧文件没有该键时为空）。
+//! 项目文件（.onelogo.json）读写。项目文件只保存文档（几何数据）；
+//! 会话历史在 `~/.onelogo/sessions/`（见 `agent::session_store`），旧版本写进文档的
+//! `chat` 键由 [`load_with_chat`] 读出用于迁移。
 
 use crate::agent::llm::Message;
 use crate::model::Document;
@@ -7,21 +9,7 @@ use std::path::Path;
 pub const PROJECT_EXT: &str = ".onelogo.json";
 
 pub fn save(doc: &Document, path: &Path) -> Result<(), String> {
-    save_with_chat(doc, &[], path)
-}
-
-/// 连同对话历史一起保存：Agent 上下文（`Vec<Message>`）写进根对象的 `chat` 键。
-pub fn save_with_chat(doc: &Document, chat: &[Message], path: &Path) -> Result<(), String> {
-    let mut value = serde_json::to_value(doc).map_err(|e| e.to_string())?;
-    if !chat.is_empty() {
-        if let Some(obj) = value.as_object_mut() {
-            obj.insert(
-                "chat".into(),
-                serde_json::to_value(chat).map_err(|e| e.to_string())?,
-            );
-        }
-    }
-    let json = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| format!("写入失败：{e}"))
 }
 

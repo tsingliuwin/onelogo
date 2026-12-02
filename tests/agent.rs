@@ -86,7 +86,7 @@ fn turn_executes_tools_and_fills_region() {
     let handle = std::thread::spawn(move || {
         session::run_turn(
             &LlmConfig::default(),
-            TurnInput { user_message: "画一个圆".into(), history: vec![] },
+            TurnInput { user_message: "画一个圆".into(), ..Default::default() },
             doc,
             &tx,
             &scripted(script),
@@ -279,4 +279,133 @@ fn rate_limit_gives_up_after_three_retries() {
     assert!(err.contains("429"), "{err}");
     assert!(err.contains("已重试 3 次"), "{err}");
     assert_eq!(notes.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn history_compacts_and_persists_session() {
+    use std::path::PathBuf;
+
+    let dir = std::env::temp_dir().join("onelogo-compact-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_path: PathBuf = dir.join("logo.onelogo.json");
+    let doc_path_for_check = doc_path.clone();
+
+    // 5 条历史，阈值 3 → 压掉 3 条、保留 2 条
+    let history: Vec<Message> = (0..5)
+        .map(|i| Message::user(&format!("历史{i}")))
+        .collect();
+    let script = vec![
+        vec![LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
+            text: "用户要求画圆并保持简洁。".into(),
+            tool_calls: vec![],
+        })],
+        vec![LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
+            text: "完成".into(),
+            tool_calls: vec![],
+        })],
+    ];
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let cancel = AtomicBool::new(false);
+    let doc = Document::new(Default::default());
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput {
+                user_message: "继续".into(),
+                history,
+                doc_path: Some(doc_path),
+                compact_after: Some(3),
+                ..Default::default()
+            },
+            doc,
+            &tx,
+            &scripted(script),
+            &cancel,
+        )
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(Some(ev)) = rx.try_next() {
+        events.push(ev);
+    }
+    // 压缩通知
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("已将 3 条早期对话压缩为摘要"))));
+    let done = events.iter().rev().find_map(|e| match e {
+        AgentEvent::Done { messages, summary, .. } => Some((messages.clone(), summary.clone())),
+        _ => None,
+    }).expect("done");
+    let (messages, summary) = done;
+    assert_eq!(summary.as_deref(), Some("用户要求画圆并保持简洁。"));
+    // system + 保留的 2 条 + user + assistant = 5
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[1].content, "历史3");
+    assert_eq!(messages[2].content, "历史4");
+    assert_eq!(messages[4].content, "完成");
+
+    // 会话文件：压缩行 + 保留 2 条 + 本回合 2 条
+    let session = onelogo::agent::session_store::load(&doc_path_for_check);
+    assert_eq!(session.summary.as_deref(), Some("用户要求画圆并保持简洁。"));
+    let roles: Vec<&str> = session.messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, vec!["user", "user", "user", "assistant"]);
+    assert_eq!(session.messages[2].content, "继续");
+    // session_store 用的是全局 sessions 目录，测试结束要清掉写进去的会话文件
+    onelogo::agent::session_store::remove(&doc_path_for_check);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compaction_failure_falls_back_to_truncation() {
+    // 摘要请求失败 → 截断并提示，回合照常进行
+    use std::sync::atomic::AtomicUsize;
+    let history: Vec<Message> = (0..5).map(|i| Message::user(&format!("历史{i}"))).collect();
+    let n = std::sync::Arc::new(AtomicUsize::new(0));
+    let request = move |_cfg: &LlmConfig, _m: &[Message], _t: &Value| {
+        let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if i == 0 {
+            Err("网络错误".to_string())
+        } else {
+            Ok(vec![LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
+                text: "完成".into(),
+                tool_calls: vec![],
+            })])
+        }
+    };
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let cancel = AtomicBool::new(false);
+    let doc = Document::new(Default::default());
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput {
+                user_message: "继续".into(),
+                history,
+                compact_after: Some(3),
+                ..Default::default()
+            },
+            doc,
+            &tx,
+            &request,
+            &cancel,
+        )
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(Some(ev)) = rx.try_next() {
+        events.push(ev);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("已截断 3 条早期消息")))
+    );
+    let done = events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            AgentEvent::Done { summary, .. } => Some(summary.clone()),
+            _ => None,
+        })
+        .expect("done");
+    assert!(done.is_none(), "摘要失败时 summary 保持 None");
 }

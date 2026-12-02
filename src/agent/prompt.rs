@@ -21,3 +21,13 @@ pub const SYSTEM_PROMPT: &str = r##"你是 OneLogo 的 logo 构图助手。OneLo
 - 修改现有 logo 时，先用 list_shapes / list_regions 了解现状，只做最小改动；不要清空用户的作品，除非用户明确要求。
 - 工具返回 error 时，根据提示修正参数重试，不要重复同样的调用。
 "##;
+
+/// 系统提示词；存在压缩摘要时把摘要并入，模型得以继续先前的话题。
+pub fn system_prompt_with(summary: Option<&str>) -> String {
+    match summary {
+        Some(s) => format!(
+            "{SYSTEM_PROMPT}\n\n# 先前对话摘要\n以下是与用户先前对话的压缩摘要，作为背景信息使用：\n{s}"
+        ),
+        None => SYSTEM_PROMPT.to_string(),
+    }
+}

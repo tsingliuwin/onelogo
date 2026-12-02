@@ -86,9 +86,9 @@ fn project_file_roundtrip_and_cli_export() {
 }
 
 #[test]
-fn project_file_roundtrips_chat_history() {
+fn legacy_chat_key_migrates_and_items_rebuild() {
     use onelogo::agent::llm::{Message, ToolCall};
-    use onelogo::ui::chat::{items_from_messages, ChatItem};
+    use onelogo::ui::chat::{items_from_messages, items_from_messages_with_summary, ChatItem};
 
     let doc = samples::mandala();
     let path = tmp("with-chat.onelogo.json");
@@ -101,10 +101,20 @@ fn project_file_roundtrips_chat_history() {
     messages.push(Message::tool("c1", r#"{"ids":[1]}"#.into()));
     messages.push(Message::user("再加一个矩形"));
 
-    project::save_with_chat(&doc, &messages, &path).unwrap();
+    // 旧版格式：文档 + 根对象 chat 键（手工构造，save 不再写 chat）
+    let mut value = serde_json::to_value(&doc).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("chat".into(), serde_json::to_value(&messages).unwrap());
+    std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
     let (back, chat) = project::load_with_chat(&path).unwrap();
     assert_eq!(back.shapes, doc.shapes);
     assert_eq!(chat, messages);
+    // 新版保存不含 chat 键
+    project::save(&doc, &path).unwrap();
+    let (_, chat2) = project::load_with_chat(&path).unwrap();
+    assert!(chat2.is_empty());
 
     // 重建的展示行：用户/助手气泡 + 工具行带执行结果
     let items = items_from_messages(&chat);
@@ -126,4 +136,9 @@ fn project_file_roundtrips_chat_history() {
         other => panic!("unexpected {other:?}"),
     }
     assert_eq!(items[3], ChatItem::User("再加一个矩形".into()));
+
+    // 带摘要时最前面多一条摘要块
+    let items = items_from_messages_with_summary(&chat, Some("早期需求：咖啡杯".into()));
+    assert!(matches!(&items[0], ChatItem::Summary(s) if s == "早期需求：咖啡杯"));
+    assert_eq!(items.len(), 5);
 }

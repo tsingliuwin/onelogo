@@ -5,4 +5,5 @@ pub mod config;
 pub mod llm;
 pub mod prompt;
 pub mod session;
+pub mod session_store;
 pub mod tools;

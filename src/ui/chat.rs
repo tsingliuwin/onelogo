@@ -31,6 +31,8 @@ pub enum ChatItem {
     Error(String),
     /// 进度提示（限流重试等），灰字一行。
     Notice(String),
+    /// 压缩后的早期对话摘要。
+    Summary(String),
 }
 
 /// 对话记录滚动区的元素 id（滚动句柄按它保存）。
@@ -52,6 +54,20 @@ fn compact_args(args: &serde_json::Value) -> String {
     } else {
         s
     }
+}
+
+/// 打开项目文件时，从保存的消息历史重建聊天面板的展示行。
+/// 有压缩摘要时在最前面加一条摘要块。
+pub fn items_from_messages_with_summary(
+    messages: &[Message],
+    summary: Option<String>,
+) -> Vec<ChatItem> {
+    let mut items = Vec::new();
+    if let Some(s) = summary {
+        items.push(ChatItem::Summary(s));
+    }
+    items.extend(items_from_messages(messages));
+    items
 }
 
 /// 打开项目文件时，从保存的消息历史重建聊天面板的展示行。
@@ -139,6 +155,9 @@ impl Workspace {
             TurnInput {
                 user_message: text,
                 history: session::trim_history(&self.chat_messages),
+                summary: self.chat_summary.clone(),
+                doc_path: self.file_path.clone(),
+                compact_after: None,
             },
             self.doc.clone(),
             cancel,
@@ -207,9 +226,11 @@ impl Workspace {
                 self.hover_shape = None;
                 self.sync_selection();
             }
-            AgentEvent::Done { messages, .. } => {
+            AgentEvent::Done { messages, summary, .. } => {
                 self.finish_streaming();
-                self.chat_messages = messages;
+                // 去掉系统提示词（摘要单独保存，下一回合由 run_turn 并入提示词）
+                self.chat_messages = messages.into_iter().filter(|m| m.role != "system").collect();
+                self.chat_summary = summary;
                 self.agent_finish(window, cx);
             }
             AgentEvent::Error(e) => {
@@ -266,6 +287,11 @@ impl Workspace {
         }
         self.chat.clear();
         self.chat_messages.clear();
+        self.chat_summary = None;
+        // 会话文件一并清空（保留文件本身，等待新对话追加）
+        if let Some(path) = self.file_path.clone() {
+            let _ = crate::agent::session_store::rewrite(&path, &[]);
+        }
         cx.notify();
     }
 
@@ -343,6 +369,23 @@ impl Workspace {
                 .text_color(muted)
                 .child(Icon::new(Lucide::Hourglass).xsmall())
                 .child(note.clone())
+                .into_any_element(),
+            ChatItem::Summary(text) => v_flex()
+                .gap_1()
+                .p_2()
+                .my_1()
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .text_xs()
+                .text_color(muted)
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(Icon::new(Lucide::Archive).xsmall())
+                        .child("早期对话已压缩为摘要"),
+                )
+                .child(div().text_color(muted).child(text.clone()))
                 .into_any_element(),
         }).collect();
 

@@ -118,8 +118,10 @@ pub struct Workspace {
     pub cfg: LlmConfig,
     pub cfg_path: Option<PathBuf>,
     pub chat: Vec<ChatItem>,
-    /// 发给模型的历史消息（含系统提示词，由回合 Done 事件返回）。
+    /// 发给模型的历史消息（由回合 Done 事件返回，不含系统提示词）。
     pub chat_messages: Vec<Message>,
+    /// 早期对话压缩出的摘要（随会话文件保存/恢复）。
+    pub chat_summary: Option<String>,
     pub chat_input: Entity<TextareaState>,
     pub chat_scroll: ScrollHandle,
 
@@ -169,6 +171,7 @@ impl Workspace {
             cfg_path,
             chat: Vec::new(),
             chat_messages: Vec::new(),
+            chat_summary: None,
             chat_input,
             chat_scroll: ScrollHandle::new(),
 
@@ -640,7 +643,7 @@ impl Workspace {
         if path.extension().map(|e| e != "json").unwrap_or(true) {
             path.set_extension("onelogo.json");
         }
-        match project::save_with_chat(&self.doc, &self.chat_messages, &path) {
+        match project::save(&self.doc, &path) {
             Ok(()) => {
                 self.file_path = Some(path.clone());
                 self.dirty = false;
