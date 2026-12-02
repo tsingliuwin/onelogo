@@ -34,19 +34,9 @@ fn kind_icon(kind: ShapeKind) -> Lucide {
 
 impl Workspace {
     pub fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let title = self
-            .file_path
-            .as_ref()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| {
-                if self.draft_dir.is_some() {
-                    "新Logo".to_string()
-                } else {
-                    "未命名".to_string()
-                }
-            });
         let dark = cx.theme().is_dark();
+        // 只留应用名：文件操作都在左侧目录面板里（打开点文件行、新建用面板按钮），
+        // 快捷键 Ctrl+N / Ctrl+O 仍然有效
         TitleBar::new().child(
             h_flex()
                 .gap_1()
@@ -56,30 +46,7 @@ impl Workspace {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("OneLogo"),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(format!("{title}{}", if self.dirty { " •" } else { "" })),
-                )
-                .child(div().w(px(10.0)))
-                .child(
-                    Button::new("tb-new")
-                        .ghost()
-                        .small()
-                        .label("新建")
-                        .tooltip("新建画板 (Ctrl+N)")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_document(window, cx))),
-                )
-                    .child(
-                        Button::new("tb-open")
-                            .ghost()
-                            .small()
-                            .label("打开")
-                            .tooltip("打开项目 (Ctrl+O)")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_document(window, cx))),
-                    ),
+                ),
             )
             // 标题栏内容区是 justify_between：第二个孩子贴右侧，正好落在
             // 窗口控制按钮（最小化）的前面
