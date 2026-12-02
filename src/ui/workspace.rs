@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme, Theme, ThemeMode, WindowExt};
+use gpui_kit::component::{h_resizable, resizable_panel, v_flex, ActiveTheme, Theme, ThemeMode, WindowExt};
 use gpui_kit::*;
 use std::sync::atomic::AtomicBool;
 use std::rc::Rc;
@@ -753,36 +753,29 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .child(
-                v_resizable("main")
-                    .child(
-                        resizable_panel()
+                        // 一行三栏：文件面板 | 画布 | Agent 对话（右侧）
+                        // 分隔条不画线：命中区、光标、拖动都在，只去掉 1px 发丝线
+                        h_resizable("row")
+                            .with_handle_appearance(Rc::new(
+                                |_handle, _window, _cx| Some(div().into_any_element()),
+                            ))
                             .child(
-                                div().size_full().child(
-                                // 分隔条不画线：命中区、光标、拖动都在，只去掉 1px 发丝线
-                                h_resizable("row").with_handle_appearance(Rc::new(
-                                    |_handle, _window, _cx| Some(div().into_any_element()),
-                                ))
-                                    .child(
-                                        resizable_panel()
-                                            .size(px(200.0))
-                                            .flex_none()
-                                            // 条件增删子面板会让分组内部的面板槽位错位，
-                                            // 布局炸开（检查器占满整个窗口）；
-                                            // 用面板自带的 visible 开关，槽位保持不变
-                                            .visible(self.show_files)
-                                            .child(self.render_files(cx)),
-                                    )
-                                    .child(canvas.into_any_element()),
-                                ),
+                                resizable_panel()
+                                    .size(px(200.0))
+                                    .flex_none()
+                                    // 条件增删子面板会让分组内部的面板槽位错位，
+                                    // 布局炸开；用面板自带的 visible 开关，槽位保持不变
+                                    .visible(self.show_files)
+                                    .child(self.render_files(cx)),
+                            )
+                            .child(canvas.into_any_element())
+                            .child(
+                                resizable_panel()
+                                    .size(px(280.0))
+                                    .flex_none()
+                                    .child(self.render_chat(window, cx)),
                             ),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size(px(200.0))
-                            .flex_none()
-                            .child(self.render_chat(window, cx)),
                     ),
-                ),
             )
     }
 }

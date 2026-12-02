@@ -45,7 +45,7 @@ cargo test       # 33 个测试：几何性质、文档模型、文件扫描、A
   平移工具下不显示。构图模板在顶部工具栏的「模板」下拉里。
 - **标题栏**：只有应用名；主题切换按钮在最右侧（最小化图标前面）。
   快捷键 `Ctrl+N` / `Ctrl+O` 仍然可用。
-- **底部 Agent 面板**。
+- **右侧 Agent 对话面板**（可拖动分隔条调宽，默认 280px）。
 
 ### 画布
 
@@ -98,7 +98,7 @@ onelogo --png 项目.onelogo.json logo.png 1024
 - 智谱 Coding Plan 用户请改用套餐端点 `https://open.bigmodel.cn/api/coding/paas/v4`（是否允许用于非编程场景请自行确认套餐条款）。
 - 环境变量 `ONELOGO_API_KEY` / `ONELOGO_BASE_URL` / `ONELOGO_MODEL` 优先于文件。
 
-在底部面板输入需求（Enter 发送）。如果当前画布是文件夹里「新建 logo」开的草稿，
+在右侧对话面板输入需求（Enter 发送）。如果当前画布是文件夹里「新建 logo」开的草稿，
 发出第一句话时会自动落成文件并用你的描述命名，Agent 每改完一回自动写回。
 Agent 的工具：`add_circle / add_rect / add_polygon / add_line / add_pattern`
 （构图模板）、`list_shapes / list_regions`（每个区域给出内部代表点）、`fill_region / fill_similar / unfill_region /
