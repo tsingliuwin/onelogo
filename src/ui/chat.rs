@@ -362,7 +362,7 @@ impl Workspace {
         let input = div().p_2().child(
             InputGroup::new("chat-input")
                 .w_full()
-                .input(Textarea::new(&self.chat_input).max_h(px(160.0)))
+                .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0)))
                 .addon(
                     InputGroupAddon::new("chat-send-addon")
                         .align(InputGroupAddonAlignment::InlineEnd)
