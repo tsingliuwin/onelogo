@@ -126,9 +126,12 @@ fn section(label: &str, content: AnyElement, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 右侧的文字输入框，固定宽度。
+/// 右侧的文字输入框，固定宽度且不参与压缩（宽度让给输入框，说明文字在左侧换行）。
 fn input_box(state: &Entity<InputState>, width: f32) -> impl IntoElement {
-    div().w(px(width)).child(Input::new(state).small())
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .child(Input::new(state).small())
 }
 
 /// 导航行：内容居左；选中项白底圆角、无边框。
@@ -248,7 +251,7 @@ impl Workspace {
         cfg.temperature = cfg.temperature.clamp(0.0, 2.0);
         if cfg.base_url.is_empty() || cfg.model.is_empty() {
             window.push_notification(
-                gpui_kit::component::notification::Notification::error("接口地址和模型名不能为空"),
+                gpui_kit::component::notification::Notification::error("模型地址和模型名不能为空"),
                 cx,
             );
             return;
@@ -324,7 +327,7 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
                     "模型接口",
                     card(
                         vec![
-                            row("接口地址", "OpenAI 兼容接口的根地址，不带 /chat/completions", input_box(&form.base_url, 320.0).into_any_element(), cx),
+                            row("模型地址", "OpenAI 兼容接口根地址", input_box(&form.base_url, 360.0).into_any_element(), cx),
                             row("模型", "模型名称", input_box(&form.model, 320.0).into_any_element(), cx),
                             row("API Key", "智谱或其他兼容服务的密钥", input_box(&form.api_key, 320.0).into_any_element(), cx),
                         ],
