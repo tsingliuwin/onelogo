@@ -17,6 +17,15 @@ pub struct CanvasView {
 pub const MIN_SCALE: f64 = 0.02;
 pub const MAX_SCALE: f64 = 40.0;
 
+/// 把文档完整放进 avail_w×avail_h 所需的缩放（夹在 MIN/MAX 之间）；空间不足返回 None。
+pub fn fit_scale(doc: Rect, avail_w: f32, avail_h: f32) -> Option<f64> {
+    if avail_w <= 0.0 || avail_h <= 0.0 {
+        return None;
+    }
+    let s = (avail_w as f64 / doc.width().max(1e-9)).min(avail_h as f64 / doc.height().max(1e-9));
+    Some(s.clamp(MIN_SCALE, MAX_SCALE))
+}
+
 impl CanvasView {
     pub fn new() -> Self {
         Self {
@@ -45,15 +54,28 @@ impl CanvasView {
     /// 让文档区域在 vw×vh 的视口内居中：四周留 `margin`，顶部留 `top_margin`
     /// （画布顶部悬浮着工具栏，画板要避开它）。
     pub fn fit(&mut self, doc: Rect, vw: f32, vh: f32, margin: f32, top_margin: f32) {
-        let (avail_w, avail_h) = ((vw - 2.0 * margin) as f64, (vh - margin - top_margin) as f64);
-        if avail_w <= 0.0 || avail_h <= 0.0 {
+        self.fit_with_margins(doc, vw, vh, margin, top_margin, margin, margin);
+    }
+
+    /// 非对称边距适配：左/上/右/下各自留出悬浮层（工具栏、属性面板、对话胶囊、缩放条）的空间，
+    /// 保证适配后的画板完整可见、不被任何悬浮层遮挡。
+    pub fn fit_with_margins(
+        &mut self,
+        doc: Rect,
+        vw: f32,
+        vh: f32,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+    ) {
+        let Some(scale) = fit_scale(doc, vw - left - right, vh - top - bottom) else {
             return;
-        }
-        let scale = (avail_w / doc.width().max(1e-9)).min(avail_h / doc.height().max(1e-9));
+        };
         let c = doc.center();
-        self.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
-        self.ox = avail_w / 2.0 - c.x * self.scale + margin as f64;
-        self.oy = avail_h / 2.0 - c.y * self.scale + top_margin as f64;
+        self.scale = scale;
+        self.ox = (left + (vw - left - right) / 2.0) as f64 - c.x * self.scale;
+        self.oy = (top + (vh - top - bottom) / 2.0) as f64 - c.y * self.scale;
         self.fitted = true;
     }
 

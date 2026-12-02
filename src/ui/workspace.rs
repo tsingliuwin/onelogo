@@ -88,6 +88,8 @@ pub struct Workspace {
     drag: Option<Drag>,
     pub canvas_bounds: Option<Bounds<Pixels>>,
     pub needs_fit: bool,
+    /// 「100%」的基准：把画板完整放进无遮挡视口所需的缩放。显示比例 = view.scale / fit_scale。
+    pub fit_scale: f64,
     pub space_held: bool,
     pub polygon_sides: u32,
     pub file_path: Option<PathBuf>,
@@ -196,6 +198,7 @@ impl Workspace {
             drag: None,
             canvas_bounds: None,
             needs_fit: true,
+            fit_scale: 1.0,
             space_held: false,
             polygon_sides: 6,
             file_path: None,
@@ -355,36 +358,67 @@ impl Workspace {
         // 适配态重新适配；用户手动缩放/平移过则把画板拉回可视区
         let layout_changed = self.canvas_bounds != Some(bounds);
         self.canvas_bounds = Some(bounds);
+        // 「100%」基准随视口尺寸与悬浮层状态刷新
+        self.fit_scale = self.compute_fit_scale(bounds);
         if self.needs_fit {
             self.needs_fit = false;
-            self.view.fit(
-                self.doc.bounds(),
-                f32::from(bounds.size.width),
-                f32::from(bounds.size.height),
-                40.0,
-                96.0,
-            );
+            self.apply_fit(bounds);
             cx.notify();
         } else if layout_changed {
             if self.view.fitted {
-                self.view.fit(
-                    self.doc.bounds(),
-                    f32::from(bounds.size.width),
-                    f32::from(bounds.size.height),
-                    40.0,
-                    96.0,
-                );
+                self.apply_fit(bounds);
             } else {
+                let (l, t, _, _) = self.fit_margins();
                 self.view.clamp_to(
                     self.doc.bounds(),
                     f32::from(bounds.size.width),
                     f32::from(bounds.size.height),
-                    40.0,
-                    96.0,
+                    l,
+                    t,
                 );
             }
             cx.notify();
         }
+    }
+
+    /// 适配时为各悬浮层留出的边距：左（属性面板）、上（工具栏）、右、下（对话胶囊/缩放条）。
+    fn fit_margins(&self) -> (f32, f32, f32, f32) {
+        let props = self.tool != Tool::Pan || !self.selection.is_empty();
+        let left = if props { 176.0 } else { 40.0 };
+        let bottom = if self.chat_simple { 96.0 } else { 64.0 };
+        (left, 96.0, 40.0, bottom)
+    }
+
+    fn compute_fit_scale(&self, bounds: Bounds<Pixels>) -> f64 {
+        let (l, t, r, b) = self.fit_margins();
+        crate::ui::view_transform::fit_scale(
+            self.doc.bounds(),
+            f32::from(bounds.size.width) - l - r,
+            f32::from(bounds.size.height) - t - b,
+        )
+        .unwrap_or(1.0)
+    }
+
+    fn apply_fit(&mut self, bounds: Bounds<Pixels>) {
+        let (l, t, r, b) = self.fit_margins();
+        self.view.fit_with_margins(
+            self.doc.bounds(),
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+            l,
+            t,
+            r,
+            b,
+        );
+        self.fit_scale = self.view.scale;
+    }
+
+    /// 比例数字点击：回到「100%」= 完整可见的适配视图。
+    pub(crate) fn reset_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(b) = self.canvas_bounds {
+            self.apply_fit(b);
+        }
+        cx.notify();
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -576,7 +610,7 @@ impl Workspace {
 
     pub(crate) fn fit_view(&mut self, _: &FitView, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = self.canvas_bounds {
-            self.view.fit(self.doc.bounds(), f32::from(b.size.width), f32::from(b.size.height), 40.0, 96.0);
+            self.apply_fit(b);
         }
         cx.notify();
     }
@@ -593,12 +627,13 @@ impl Workspace {
     /// 把画板拉回可视区（放不下时顶/左对齐，跑出时居中）。
     fn clamp_view(&mut self) {
         if let Some(b) = self.canvas_bounds {
+            let (l, t, _, _) = self.fit_margins();
             self.view.clamp_to(
                 self.doc.bounds(),
                 f32::from(b.size.width),
                 f32::from(b.size.height),
-                40.0,
-                96.0,
+                l,
+                t,
             );
         }
     }

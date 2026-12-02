@@ -183,9 +183,8 @@ impl Workspace {
     pub fn render_zoom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, popover) = (theme.border, theme.popover);
-        let ratio = format!("{:.0}%", self.view.scale * 100.0);
-        // 点击比例数字：以画布中心为锚缩放回 100%
-        let reset = 1.0 / self.view.scale.max(1e-9);
+        // 比例相对「完整可见」基准：100% = 画板恰好完整放进无遮挡视口
+        let ratio = format!("{:.0}%", self.view.scale / self.fit_scale.max(1e-9) * 100.0);
         div()
             .absolute()
             .bottom(px(12.0))
@@ -228,8 +227,8 @@ impl Workspace {
                             .small()
                             .min_w(px(48.0))
                             .label(ratio)
-                            .tooltip("点击重置为 100%")
-                            .on_click(cx.listener(move |this, _, _, cx| this.zoom(reset, cx))),
+                            .tooltip("点击回到 100%（完整可见）")
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_view(cx))),
                     )
                     .child(
                         Button::new("zoom-in")
