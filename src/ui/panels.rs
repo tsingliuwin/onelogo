@@ -306,6 +306,7 @@ impl Workspace {
             v_flex()
                 .id("props-tool")
                 .items_start()
+                .max_w(px(148.0))
                 .gap_2()
                 .p(px(8.0))
                 .rounded(px(12.0))
@@ -317,8 +318,8 @@ impl Workspace {
                 .child(
                     h_flex()
                         .flex_wrap()
-                        .gap_2()
-                        .max_w(px(170.0))
+                        .gap_1()
+                        .max_w(px(148.0))
                         .children(Rgb::palette().iter().map(|&color| {
                             let selected = self.color == color;
                             let hex = color.to_hex();
@@ -386,6 +387,7 @@ impl Workspace {
             v_flex()
                 .id("props-sel")
                 .items_start()
+                .max_w(px(148.0))
                 .gap_2()
                 .p(px(8.0))
                 .rounded(px(12.0))
@@ -429,7 +431,7 @@ impl Workspace {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("拖动图形可移动；圆/多边形/矩形内部的填色会跟着走。"),
+                        .child("拖动图形可移动，填色跟着走。"),
                 )
                 .into_any_element()
         });
