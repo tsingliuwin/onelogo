@@ -526,11 +526,11 @@ impl Workspace {
         };
 
         let entity = cx.entity();
-        // 简易模式开关：发送按钮左边（胶囊里）
+        // 简易模式开关：发送按钮左边（胶囊里）。不带选中态——胶囊本身就是简易模式的指示，
+        // 常态透明、hover 才有背景，与旁边的发送按钮观感一致
         let mode_entity = cx.entity();
         let chat_mode = InputGroupButton::new("simple-chat-mode")
             .icon(Icon::new(Lucide::MessageSquare))
-            .selected(true)
             .tooltip("切回完整对话面板")
             .on_click(move |_, window, cx| {
                 mode_entity.update(cx, |ws, cx| ws.toggle_chat_mode(window, cx));
