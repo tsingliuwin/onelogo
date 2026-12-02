@@ -665,7 +665,7 @@ impl Workspace {
                 )
             });
         if expanded {
-            let mut rows = self.render_tree(idx, &tree.items, 1, cx);
+            let mut rows = self.render_tree(idx, &tree.items, cx);
             // 草稿占位行：排在第一个 logo 文件之前（没有文件就放末尾）
             if self.draft_dir.as_ref() == Some(&root) {
                 let pos = tree
@@ -673,7 +673,7 @@ impl Workspace {
                     .iter()
                     .position(|n| matches!(n, TreeItem::File(_)))
                     .unwrap_or(rows.len());
-                rows.insert(pos, self.render_draft_row(1, cx));
+                rows.insert(pos, self.render_draft_row(cx));
             }
             let mut out = vec![row.into_any_element()];
             out.extend(rows);
@@ -684,10 +684,10 @@ impl Workspace {
     }
 
     /// 新建 logo 后、还没发对话时的占位行：让人看到这张草稿会落在哪个分组下。
-    fn render_draft_row(&self, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_draft_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (border, muted, list_active) = (theme.border, theme.muted_foreground, theme.list_active);
-        let indent = px(8.0 + depth as f32 * 16.0);
+        let indent = px(8.0);
         h_flex()
             .id("draft-row")
             .items_center()
@@ -739,10 +739,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// 递归渲染目录树：分组可折叠，行右侧是「新建 logo」；文件行显示缩略图与修改时间。
+    /// 渲染分组与文件行：分组可折叠，行右侧是「新建 logo」；文件行显示缩略图与修改时间。行不缩进，靠图标区分。
     /// `ws` 是工作区序号，用于元素 id 防撞（工作区之间可能重叠）。
-    fn render_tree(&self, ws: usize, nodes: &[TreeItem], depth: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        nodes.iter().map(|n| self.render_node(ws, n, depth, cx)).collect()
+    fn render_tree(&self, ws: usize, nodes: &[TreeItem], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        nodes.iter().map(|n| self.render_node(ws, n, cx)).collect()
     }
 
     /// 行的名字；正在重命名这一行时换成行内输入框。
@@ -761,11 +761,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_node(&self, ws: usize, node: &TreeItem, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node(&self, ws: usize, node: &TreeItem, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (border, muted, list_hover, list_active, primary) =
             (theme.border, theme.muted_foreground, theme.list_hover, theme.list_active, theme.primary);
-        let indent = px(8.0 + depth as f32 * 16.0);
+        let indent = px(8.0);
         match node {
             TreeItem::Folder { path, name, children } => {
                 let expanded = self.expanded.contains(path);
@@ -842,14 +842,14 @@ impl Workspace {
                         )
                     });
                 if expanded {
-                    let mut rows = self.render_tree(ws, children, depth + 1, cx);
+                    let mut rows = self.render_tree(ws, children, cx);
                     // 草稿占位行：排在分组里第一个 logo 文件之前
                     if self.draft_dir.as_ref() == Some(path) {
                         let pos = children
                             .iter()
                             .position(|n| matches!(n, TreeItem::File(_)))
                             .unwrap_or(rows.len());
-                        rows.insert(pos, self.render_draft_row(depth + 1, cx));
+                        rows.insert(pos, self.render_draft_row(cx));
                     }
                     v_flex()
                         .gap_1()
