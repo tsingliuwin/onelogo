@@ -351,6 +351,9 @@ impl Workspace {
     // ---------- 画布事件 ----------
 
     fn on_canvas_prepaint(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        // 布局变化（侧边栏开关、拖宽、窗口缩放）时画布尺寸变了：
+        // 适配态重新适配；用户手动缩放/平移过则把画板拉回可视区
+        let layout_changed = self.canvas_bounds != Some(bounds);
         self.canvas_bounds = Some(bounds);
         if self.needs_fit {
             self.needs_fit = false;
@@ -361,6 +364,23 @@ impl Workspace {
                 40.0,
                 96.0,
             );
+            cx.notify();
+        } else if layout_changed {
+            if self.view.fitted {
+                self.view.fit(
+                    self.doc.bounds(),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                    40.0,
+                    96.0,
+                );
+            } else {
+                self.view.clamp_to(
+                    self.doc.bounds(),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                );
+            }
             cx.notify();
         }
     }
