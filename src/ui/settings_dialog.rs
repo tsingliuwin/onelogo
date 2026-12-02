@@ -209,11 +209,6 @@ impl Workspace {
         );
     }
 
-    /// 「打开配置文件」：用系统默认程序打开 settings.json。
-    fn open_settings_file(&self, cx: &mut App) {
-        let path = crate::settings::settings_path();
-        cx.open_url(&path.display().to_string());
-    }
 }
 
 fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
@@ -292,27 +287,17 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
             let path = crate::settings::settings_path().display().to_string();
             vec![
                 row("版本", "OneLogo", div().text_sm().child(env!("CARGO_PKG_VERSION").to_string()).into_any_element(), cx).into_any_element(),
-                row(
-                    "设置文件",
-                    "模型接口、工作区等设置都保存在这个文件里",
-                    Button::new("about-open-file")
-                        .outline()
-                        .small()
-                        .icon(Icon::new(Lucide::FileCog))
-                        .label("打开配置文件")
-                        .on_click({
-                            let entity = entity.clone();
-                            move |_, _, cx| entity.update(cx, |ws, cx| ws.open_settings_file(cx))
-                        })
-                        .into_any_element(),
-                    cx,
-                )
-                .into_any_element(),
-                div()
+                v_flex()
+                    .gap_1()
                     .py_3()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(path)
+                    .child(div().text_sm().child("设置文件"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("模型接口、工作区等设置都保存在这个文件里"),
+                    )
+                    .child(div().text_xs().text_color(muted).child(path))
                     .into_any_element(),
             ]
         }
@@ -341,32 +326,7 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                // 标题行：左边标题，右边「打开配置文件」；再右边是弹窗自带的关闭按钮
-                .child(
-                    h_flex()
-                        .items_center()
-                        .justify_between()
-                        .pl(px(24.0))
-                        .pr(px(40.0))
-                        .pt(px(16.0))
-                        .pb(px(8.0))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("设置"),
-                        )
-                        .child(
-                            Button::new("settings-open-file")
-                                .outline()
-                                .small()
-                                .label("打开配置文件")
-                                .on_click({
-                                    let entity = entity.clone();
-                                    move |_, _, cx| entity.update(cx, |ws, cx| ws.open_settings_file(cx))
-                                }),
-                        ),
-                )
+                .pt(px(8.0))
                 .child(match page_now {
                     SettingsPage::General => page("通用", body),
                     SettingsPage::Model => page("模型", body),
