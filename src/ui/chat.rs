@@ -2,7 +2,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, Textarea};
+use gpui_kit::component::input::{InputGroup, InputGroupButton, Textarea};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, FocusableExt, Icon, Sizable, WindowExt};
 use futures::StreamExt;
@@ -334,19 +334,34 @@ impl Workspace {
                     entity.update(cx, |ws, cx| ws.chat_send(window, cx));
                 })
         };
+        // 模型名 + 发送按钮浮在输入框内右下角：文字铺满整个输入框，不被挤窄
         let model_text = if configured { model } else { "未配置模型".to_string() };
+        let overlay_bg = if cx.theme().is_dark() {
+            cx.theme().input.opacity(0.3)
+        } else {
+            bg
+        };
         let input = div().p_2().child(
-            InputGroup::new("chat-input")
-                .w_full()
-                .focus_ring(false)
-                .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0)))
-                .addon(
-                    InputGroupAddon::new("chat-meta")
-                        .align(InputGroupAddonAlignment::InlineEnd)
-                        .self_end()
-                        .child(div().text_xs().text_color(muted).child(model_text))
-                        .child(send),
-                ),
+            div().relative().child(
+                InputGroup::new("chat-input")
+                    .w_full()
+                    .focus_ring(false)
+                    .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0))),
+            )
+            .child(
+                h_flex()
+                    .id("chat-input-overlay")
+                    .absolute()
+                    .bottom(px(6.0))
+                    .right(px(8.0))
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .rounded(px(6.0))
+                    .bg(overlay_bg)
+                    .child(div().text_xs().text_color(muted).child(model_text))
+                    .child(send),
+            ),
         );
 
         v_flex()
