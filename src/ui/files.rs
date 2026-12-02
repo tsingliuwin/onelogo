@@ -611,7 +611,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(Lucide::FolderPlus))
-                        .tooltip("新建分组：在这个工作区下建一个文件夹")
+                        .tooltip("新建分组")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.new_group(group_root.clone(), window, cx);
                             cx.stop_propagation();
@@ -621,7 +621,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(Lucide::FilePlus))
-                        .tooltip("新建 logo：在这个工作区里开一张空白画布")
+                        .tooltip("新建 logo")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.new_draft(draft_root.clone(), window, cx);
                             cx.stop_propagation();
@@ -806,7 +806,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(Lucide::FilePlus))
-                            .tooltip("新建 logo：在这个分组里开一张空白画布")
+                            .tooltip("新建 logo")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.new_draft(draft_dir.clone(), window, cx);
                                 cx.stop_propagation();
