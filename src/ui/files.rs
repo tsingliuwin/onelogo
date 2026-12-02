@@ -2,7 +2,9 @@
 //! 同时保存少量界面状态（上次打开的文件夹、面板是否显示）。
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -240,8 +242,11 @@ impl Workspace {
         self.history = History::new(200);
         self.file_path = None;
         self.dirty = false;
-        self.draft_dir = Some(dir);
+        self.draft_dir = Some(dir.clone());
         self.auto_save = false;
+        self.cancel_rename(cx);
+        // 草稿所在的分组要展开，占位行才看得见
+        self.expanded.insert(dir);
         self.selection.clear();
         self.hover_face = None;
         self.hover_shape = None;
@@ -294,6 +299,206 @@ impl Workspace {
         self.show_files = !self.show_files;
         self.app_state.show_files = self.show_files;
         self.app_state.save();
+        cx.notify();
+    }
+
+    // ---------- 重命名（行内输入框，Enter 提交 / Esc 或失焦取消） ----------
+
+    /// 当前名字：分组用目录名，logo 文件去掉扩展名。
+    fn display_name(path: &Path) -> String {
+        let raw = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if path.is_dir() {
+            raw
+        } else {
+            raw.trim_end_matches(PROJECT_EXT).to_string()
+        }
+    }
+
+    pub fn start_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_rename(cx);
+        let current = Self::display_name(&path);
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |s, cx| s.set_value(current, window, cx));
+        let sub = cx.subscribe_in(&input, window, |this, _state, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { shift: false, .. } => this.commit_rename(window, cx),
+            InputEvent::Blur => this.cancel_rename(cx),
+            _ => {}
+        });
+        self.rename_sub = Some(sub);
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        self.renaming = Some(path);
+        self.rename_input = Some(input);
+        cx.notify();
+    }
+
+    pub fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming.take().is_some() || self.rename_input.take().is_some() {
+            self.rename_sub = None;
+            cx.notify();
+        }
+    }
+
+    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.renaming.take() else {
+            return;
+        };
+        let Some(input) = self.rename_input.take() else {
+            return;
+        };
+        self.rename_sub = None;
+        let new_name = input.read(cx).value().trim().to_string();
+        if new_name.is_empty() || new_name == Self::display_name(&path) {
+            cx.notify();
+            return; // 没改
+        }
+        if new_name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || new_name == "." || new_name == ".." {
+            window.push_notification(
+                gpui_kit::component::notification::Notification::error("名字不能为空，也不能包含 / \\ : * ? \" < > |"),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        let is_dir = path.is_dir();
+        let target = path
+            .parent()
+            .map(|d| d.join(if is_dir { new_name.clone() } else { format!("{new_name}{PROJECT_EXT}") }))
+            .unwrap_or_else(|| path.clone());
+        if target.exists() {
+            window.push_notification(
+                gpui_kit::component::notification::Notification::error(format!("「{new_name}」已经存在")),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        match std::fs::rename(&path, &target) {
+            Ok(()) => {
+                self.after_path_moved(&path, &target);
+                self.reload_folders();
+                window.push_notification(
+                    gpui_kit::component::notification::Notification::success(format!("已重命名为 {new_name}")),
+                    cx,
+                );
+            }
+            Err(e) => window.push_notification(
+                gpui_kit::component::notification::Notification::error(format!("重命名失败：{e}")),
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    /// 路径改名后同步内存里引用它的位置：当前文件、草稿目录、展开集合。
+    fn after_path_moved(&mut self, old: &Path, new: &Path) {
+        let remap = |p: &Path| match p.strip_prefix(old) {
+            Ok(rest) => new.join(rest),
+            Err(_) => p.to_path_buf(),
+        };
+        if let Some(f) = &self.file_path {
+            self.file_path = Some(remap(f));
+        }
+        if let Some(d) = &self.draft_dir {
+            self.draft_dir = Some(remap(d));
+        }
+        let set = std::mem::take(&mut self.expanded);
+        self.expanded = set.into_iter().map(|p| remap(&p)).collect();
+    }
+
+    // ---------- 删除（带确认框） ----------
+
+    /// 弹出确认框，确认后从磁盘删除 logo 文件。
+    pub fn delete_logo(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = Self::display_name(&path);
+        let entity = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let entity = entity.clone();
+            let path = path.clone();
+            alert
+                .title("删除 logo")
+                .description(format!("确定删除「{name}」？文件会从磁盘删除，无法恢复。"))
+                .show_cancel(true)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("删除")
+                        .ok_variant(ButtonVariant::Danger)
+                        .on_ok(move |_, window, cx| {
+                            entity.update(cx, |ws, cx| ws.delete_logo_confirmed(&path, window, cx));
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn delete_logo_confirmed(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                // 正在编辑的就是它：画布保留，变成未保存状态
+                if self.file_path.as_ref() == Some(&path.to_path_buf()) {
+                    self.file_path = None;
+                    self.auto_save = false;
+                    self.dirty = true;
+                }
+                self.reload_folders();
+            }
+            Err(e) => window.push_notification(
+                gpui_kit::component::notification::Notification::error(format!("删除失败：{e}")),
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    /// 弹出确认框，确认后删除整个分组（连同里面的 logo 文件）。
+    pub fn delete_group(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = files::dir_label(&path);
+        let count = files::list_tree(&path, 16).iter().filter(|n| !n.is_dir).count();
+        let entity = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let entity = entity.clone();
+            let path = path.clone();
+            alert
+                .title("删除分组")
+                .description(format!("确定删除分组「{name}」及其中的 {count} 个 logo？无法恢复。"))
+                .show_cancel(true)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("删除")
+                        .ok_variant(ButtonVariant::Danger)
+                        .on_ok(move |_, window, cx| {
+                            entity.update(cx, |ws, cx| ws.delete_group_confirmed(&path, window, cx));
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn delete_group_confirmed(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => {
+                let inside = |p: &Path| p.starts_with(path);
+                if self.file_path.as_ref().is_some_and(|f| inside(f)) {
+                    self.file_path = None;
+                    self.auto_save = false;
+                    self.dirty = true;
+                }
+                if self.draft_dir.as_ref().is_some_and(|d| inside(d)) {
+                    self.draft_dir = None;
+                }
+                self.expanded.retain(|p| !inside(p));
+                self.reload_folders();
+            }
+            Err(e) => window.push_notification(
+                gpui_kit::component::notification::Notification::error(format!("删除失败：{e}")),
+                cx,
+            ),
+        }
         cx.notify();
     }
 
@@ -460,18 +665,100 @@ impl Workspace {
                 )
             });
         if expanded {
+            let mut rows = self.render_tree(idx, &tree.items, 1, cx);
+            // 草稿占位行：排在第一个 logo 文件之前（没有文件就放末尾）
+            if self.draft_dir.as_ref() == Some(&root) {
+                let pos = tree
+                    .items
+                    .iter()
+                    .position(|n| matches!(n, TreeItem::File(_)))
+                    .unwrap_or(rows.len());
+                rows.insert(pos, self.render_draft_row(1, cx));
+            }
             let mut out = vec![row.into_any_element()];
-            out.extend(self.render_tree(idx, &tree.items, 1, cx));
+            out.extend(rows);
             out
         } else {
             vec![row.into_any_element()]
         }
     }
 
-    /// 递归渲染目录树：文件夹可折叠，行右侧是「新建 logo」；文件行显示缩略图与修改时间。
+    /// 新建 logo 后、还没发对话时的占位行：让人看到这张草稿会落在哪个分组下。
+    fn render_draft_row(&self, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (border, muted, list_active) = (theme.border, theme.muted_foreground, theme.list_active);
+        let indent = px(8.0 + depth as f32 * 16.0);
+        h_flex()
+            .id("draft-row")
+            .items_center()
+            .gap_2()
+            .p_1p5()
+            .pl(indent)
+            .mx_1()
+            .rounded(px(6.0))
+            .bg(list_active)
+            .cursor_pointer()
+            // 点占位行 = 去对话框把需求说出来
+            .on_click(cx.listener(|this, _, window, cx| {
+                let input = this.chat_input.clone();
+                input.update(cx, |s, cx| s.focus(window, cx));
+            }))
+            .child(
+                div()
+                    .size(px(44.0))
+                    .flex_shrink_0()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(Lucide::FilePlus).small().text_color(muted)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child("未命名草稿"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("在下方对话里说出需求，即自动命名并保存到这里"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 递归渲染目录树：分组可折叠，行右侧是「新建 logo」；文件行显示缩略图与修改时间。
     /// `ws` 是工作区序号，用于元素 id 防撞（工作区之间可能重叠）。
     fn render_tree(&self, ws: usize, nodes: &[TreeItem], depth: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         nodes.iter().map(|n| self.render_node(ws, n, depth, cx)).collect()
+    }
+
+    /// 行的名字；正在重命名这一行时换成行内输入框。
+    fn name_or_rename(&self, path: &Path, name: &str, fill: bool, _cx: &mut Context<Self>) -> AnyElement {
+        if self.renaming.as_ref() == Some(&path.to_path_buf()) {
+            if let Some(input) = &self.rename_input {
+                return div().flex_1().min_w_0().child(Input::new(input).small()).into_any_element();
+            }
+        }
+        div()
+            .min_w_0()
+            .when(fill, |d| d.flex_1())
+            .text_sm()
+            .text_ellipsis()
+            .child(name.to_string())
+            .into_any_element()
     }
 
     fn render_node(&self, ws: usize, node: &TreeItem, depth: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -482,8 +769,12 @@ impl Workspace {
         match node {
             TreeItem::Folder { path, name, children } => {
                 let expanded = self.expanded.contains(path);
+                let renaming = self.renaming.as_ref() == Some(path);
                 let toggle_dir = path.clone();
                 let draft_dir = path.clone();
+                // 右键菜单通过实体句柄回写工作区状态（构造器闭包是 Fn，各项在内部各自克隆）
+                let entity = cx.entity();
+                let menu_path = path.clone();
                 let row = h_flex()
                     .id(SharedString::from(format!("d:{ws}:{}", path.display())))
                     .group(SharedString::from(format!("grow:{ws}:{}", path.display())))
@@ -493,26 +784,21 @@ impl Workspace {
                     .pl(indent)
                     .mx_1()
                     .rounded(px(6.0))
-                    .cursor_pointer()
                     .hover(|s| s.bg(list_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.expanded.contains(&toggle_dir) {
-                            this.expanded.remove(&toggle_dir);
-                        } else {
-                            this.expanded.insert(toggle_dir.clone());
-                        }
-                        cx.notify();
-                    }))
+                    // 重命名时行不再响应点击（否则输入框一失焦就折叠）
+                    .when(!renaming, |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            if this.expanded.contains(&toggle_dir) {
+                                this.expanded.remove(&toggle_dir);
+                            } else {
+                                this.expanded.insert(toggle_dir.clone());
+                            }
+                            cx.notify();
+                        }))
+                    })
                     // 分组图标本身带展开/折叠两种状态，不再加折叠箭头
                     .child(Icon::new(if expanded { Lucide::FolderOpen } else { Lucide::Folder }).xsmall().text_color(muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_ellipsis()
-                            .child(name.clone()),
-                    )
+                    .child(self.name_or_rename(path, name, true, cx))
                     // 分组不再嵌套分组：悬停只显示「新建 logo」
                     .child(hover_actions(
                         SharedString::from(format!("grow:{ws}:{}", path.display())),
@@ -526,12 +812,49 @@ impl Workspace {
                                 cx.stop_propagation();
                             }))
                             .into_any_element()],
-                    ));
+                    ))
+                    // 右键菜单：新建 logo / 重命名分组 / 删除分组
+                    .context_menu(move |menu, _window, _cx| {
+                        let (e1, e2, e3) = (entity.clone(), entity.clone(), entity.clone());
+                        let (p1, p2, p3) = (menu_path.clone(), menu_path.clone(), menu_path.clone());
+                        menu.item(
+                            PopupMenuItem::new("新建 logo")
+                                .icon(Icon::new(Lucide::FilePlus))
+                                .on_click(move |_, window, cx| {
+                                    e1.update(cx, |ws, cx| ws.new_draft(p1.clone(), window, cx));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("重命名分组")
+                                .icon(Icon::new(Lucide::Pencil))
+                                .on_click(move |_, window, cx| {
+                                    e2.update(cx, |ws, cx| ws.start_rename(p2.clone(), window, cx));
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("删除分组")
+                                .icon(Icon::new(Lucide::Delete))
+                                .danger()
+                                .on_click(move |_, window, cx| {
+                                    e3.update(cx, |ws, cx| ws.delete_group(p3.clone(), window, cx));
+                                }),
+                        )
+                    });
                 if expanded {
+                    let mut rows = self.render_tree(ws, children, depth + 1, cx);
+                    // 草稿占位行：排在分组里第一个 logo 文件之前
+                    if self.draft_dir.as_ref() == Some(path) {
+                        let pos = children
+                            .iter()
+                            .position(|n| matches!(n, TreeItem::File(_)))
+                            .unwrap_or(rows.len());
+                        rows.insert(pos, self.render_draft_row(depth + 1, cx));
+                    }
                     v_flex()
                         .gap_1()
                         .child(row)
-                        .children(self.render_tree(ws, children, depth + 1, cx))
+                        .children(rows)
                         .into_any_element()
                 } else {
                     row.into_any_element()
@@ -539,12 +862,14 @@ impl Workspace {
             }
             TreeItem::File(f) => {
                 let is_current = self.file_path.as_ref() == Some(&f.path);
+                let renaming = self.renaming.as_ref() == Some(&f.path);
                 let modified = f.modified.map(format_time).unwrap_or_default();
                 let thumb = f.thumb.clone();
                 let has_thumb = thumb.is_some();
                 let path = f.path.clone();
-                let name = f.name.clone();
                 let dirty = self.dirty;
+                let entity = cx.entity();
+                let menu_path = path.clone();
                 h_flex()
                     .id(SharedString::from(format!("f:{ws}:{}", path.display())))
                     .items_center()
@@ -553,10 +878,12 @@ impl Workspace {
                     .pl(indent)
                     .mx_1()
                     .rounded(px(6.0))
-                    .cursor_pointer()
                     .when(is_current, |d| d.bg(list_active))
                     .hover(|s| s.bg(list_hover))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_path(&path, window, cx)))
+                    .when(!renaming, |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_path(&path, window, cx)))
+                    })
                     .child(
                         div()
                             .size(px(44.0))
@@ -585,20 +912,34 @@ impl Workspace {
                                 h_flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .text_ellipsis()
-                                            .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                            .child(name),
-                                    )
-                                    .when(is_current && dirty, |d| {
+                                    .child(self.name_or_rename(&f.path, &f.name, false, cx))
+                                    .when(is_current && dirty && !renaming, |d| {
                                         d.child(div().size(px(6.0)).rounded_full().bg(primary))
                                     }),
                             )
                             .child(div().text_xs().text_color(muted).child(modified)),
                     )
+                    // 右键菜单：重命名 / 删除 logo
+                    .context_menu(move |menu, _window, _cx| {
+                        let (e1, e2) = (entity.clone(), entity.clone());
+                        let (p1, p2) = (menu_path.clone(), menu_path.clone());
+                        menu.item(
+                            PopupMenuItem::new("重命名")
+                                .icon(Icon::new(Lucide::Pencil))
+                                .on_click(move |_, window, cx| {
+                                    e1.update(cx, |ws, cx| ws.start_rename(p1.clone(), window, cx));
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("删除 logo")
+                                .icon(Icon::new(Lucide::Delete))
+                                .danger()
+                                .on_click(move |_, window, cx| {
+                                    e2.update(cx, |ws, cx| ws.delete_logo(p2.clone(), window, cx));
+                                }),
+                        )
+                    })
                     .into_any_element()
             }
         }

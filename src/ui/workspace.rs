@@ -105,6 +105,11 @@ pub struct Workspace {
     pub draft_dir: Option<PathBuf>,
     /// 从草稿落成的文件由应用代管：agent 每改完一回就自动写回。
     pub auto_save: bool,
+    // ----- 行内重命名（文件 / 分组） -----
+    /// 正在重命名的路径。
+    pub renaming: Option<PathBuf>,
+    pub rename_input: Option<Entity<InputState>>,
+    pub rename_sub: Option<Subscription>,
     // ----- Agent 对话 -----
     pub cfg: LlmConfig,
     pub cfg_path: Option<PathBuf>,
@@ -190,6 +195,9 @@ impl Workspace {
             app_state,
             draft_dir: None,
             auto_save: false,
+            renaming: None,
+            rename_input: None,
+            rename_sub: None,
         }
     }
 
@@ -716,6 +724,13 @@ impl Render for Workspace {
             .size_full()
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
+            // 行内重命名时 Esc 取消：输入框自己会吞掉 Esc 的 action，所以在捕获阶段先处理
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                if ev.keystroke.key == "escape" && this.renaming.is_some() {
+                    this.cancel_rename(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::escape))
