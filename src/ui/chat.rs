@@ -217,8 +217,9 @@ impl Workspace {
     pub fn render_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = window;
         let theme = cx.theme();
-        // 面板用画布同款浅灰底，输入框用白色，靠颜色区分，不需要边框
-        let (muted, bg, input_bg) = (theme.muted_foreground, theme.sidebar, theme.background);
+        // 对话面板和左侧文件面板一样用白底，与中间浅灰的画布区分；
+        // 输入框用画布同款浅灰，与白底面板区分，所以不需要边框
+        let (muted, bg, input_bg) = (theme.muted_foreground, theme.background, theme.sidebar);
         let busy = self.agent_busy;
         let configured = self.cfg.is_configured();
 
