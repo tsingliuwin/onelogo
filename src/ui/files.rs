@@ -639,39 +639,38 @@ impl Workspace {
                     })
                     .child(label),
             )
-            // 鼠标悬停行时才显示：新建分组 / 新建 logo
+            // 鼠标悬停行时才显示：新建 logo（新建分组收进右键菜单，避免两个图标挤在一起点错）
             .child(hover_actions(
                 SharedString::from(format!("wsrow:{idx}")),
-                vec![
-                    Button::new(SharedString::from(format!("ng:{idx}")))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(Lucide::FolderPlus))
-                        .tooltip("新建分组")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.new_group(group_root.clone(), window, cx);
-                            cx.stop_propagation();
-                        }))
-                        .into_any_element(),
-                    Button::new(SharedString::from(format!("nl:{idx}")))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(Lucide::FilePlus))
-                        .tooltip("新建 logo")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.new_draft(draft_root.clone(), window, cx);
-                            cx.stop_propagation();
-                        }))
-                        .into_any_element(),
-                ],
+                vec![Button::new(SharedString::from(format!("nl:{idx}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Lucide::FilePlus))
+                    .tooltip("新建 logo")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_draft(draft_root.clone(), window, cx);
+                        cx.stop_propagation();
+                    }))
+                    .into_any_element()],
             ))
-            // 右键菜单：新建工作区 / 刷新 / 删除工作区（删除只从面板移除，不动文件）
+            // 右键菜单：新建分组 / 新建工作区 / 刷新 / 删除工作区（删除只从面板移除，不动文件）
             .context_menu(move |menu, _window, _cx| {
+                let group_entity = entity.clone();
                 let add_entity = entity.clone();
                 let refresh_entity = entity.clone();
                 let remove_entity = entity.clone();
                 let remove_root = menu_root.clone();
+                let group_root = group_root.clone();
                 menu.item(
+                    PopupMenuItem::new("新建分组")
+                        .icon(Icon::new(Lucide::FolderPlus))
+                        .on_click(move |_, window, cx| {
+                            group_entity.update(cx, |ws, cx| {
+                                ws.new_group(group_root.clone(), window, cx);
+                            });
+                        }),
+                )
+                .item(
                     PopupMenuItem::new("新建工作区")
                         .icon(Icon::new(Lucide::FolderPlus))
                         .on_click(move |_, window, cx| {
