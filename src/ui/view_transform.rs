@@ -73,26 +73,37 @@ impl CanvasView {
         self.fitted = false;
     }
 
-    /// 视口尺寸变化后保持画板可见：与视口无交集（或交集小于边距）时，
-    /// 平移视图把画板中心拉回视口中心；仍有可观交集时不动，尊重用户的平移。
-    pub fn clamp_to(&mut self, doc: Rect, vw: f32, vh: f32) {
-        let (x0, y0) = self.to_screen(Pt::new(doc.x0, doc.y0));
-        let (x1, y1) = self.to_screen(Pt::new(doc.x1, doc.y1));
-        let (x0, y0, x1, y1) = (
-            x0.min(x1).max(0.0),
-            y0.min(y1).max(0.0),
-            x0.max(x1).min(vw),
-            y0.max(y1).min(vh),
-        );
-        const MARGIN: f32 = 24.0;
-        if x1 - x0 > MARGIN && y1 - y0 > MARGIN {
-            return; // 交集足够，保持现状
-        }
-        let c = doc.center();
-        let (sx, sy) = self.to_screen(c);
-        self.ox += (vw / 2.0 - sx) as f64;
-        self.oy += (vh / 2.0 - sy) as f64;
+/// 视口变化或缩放后保持画板可见（与 [`Self::fit`] 同一套边距约定）：
+/// - 画板在某个方向放得下：中心跑出视口才拉回居中，部分可见时尊重用户的平移；
+/// - 放不下（如 100% 时画板高过视口）：顶/左对齐留边距（顶部避开悬浮工具栏），
+///   溢出向下/向右，可以平移查看；用户已平移到画板中下部（顶部在视口内）则不动。
+pub fn clamp_to(&mut self, doc: Rect, vw: f32, vh: f32, margin: f32, top_margin: f32) {
+    let avail_w = vw - 2.0 * margin;
+    let avail_h = vh - margin - top_margin;
+    if avail_w <= 0.0 || avail_h <= 0.0 {
+        return;
     }
+    let (x0, y0) = self.to_screen(Pt::new(doc.x0, doc.y0));
+    let (x1, y1) = self.to_screen(Pt::new(doc.x1, doc.y1));
+    // 水平
+    if (x1 - x0).abs() <= avail_w {
+        let c = (x0 + x1) / 2.0;
+        if !(0.0..=vw).contains(&c) {
+            self.ox += (vw / 2.0 - c) as f64;
+        }
+    } else if !(margin..=vw).contains(&x0) {
+        self.ox += (margin - x0) as f64;
+    }
+    // 垂直
+    if (y1 - y0).abs() <= avail_h {
+        let c = (y0 + y1) / 2.0;
+        if !(0.0..=vh).contains(&c) {
+            self.oy += (top_margin + avail_h / 2.0 - c) as f64;
+        }
+    } else if !(top_margin..=vh).contains(&y0) {
+        self.oy += (top_margin - y0) as f64;
+    }
+}
 
     pub fn to_px(&self) -> ToPx {
         ToPx {
@@ -147,29 +158,46 @@ mod tests {
 
     #[test]
     fn layout_change_keeps_board_visible() {
-        // 手动平移把画板甩出视口 → clamp 拉回中心
-        let mut v = CanvasView::new();
         let doc = Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0);
-        v.fit(doc, 800.0, 600.0, 20.0, 20.0);
-        v.pan(5000.0, 0.0);
-        assert!(!v.fitted, "平移后脱离适配态");
-        v.clamp_to(doc, 400.0, 600.0);
-        let (sx, sy) = v.to_screen(doc.center());
-        assert!((sx - 200.0).abs() < 1e-6 && (sy - 300.0).abs() < 1e-6, "画板中心回到视口中心");
 
-        // 仍有可观交集时不动，尊重用户的平移
+        // 100%（画板既宽也高都放不下）：顶对齐 + 左对齐，溢出向下/向右
+        let mut v = CanvasView::new();
+        v.fit(doc, 800.0, 600.0, 20.0, 20.0);
+        v.zoom_at(1.0 / v.scale, 400.0, 300.0);
+        assert!(!v.fitted, "缩放后脱离适配态");
+        v.clamp_to(doc, 800.0, 600.0, 20.0, 20.0);
+        let (x0, y0) = v.to_screen(Pt::new(0.0, 0.0));
+        assert!((x0 - 20.0).abs() < 1e-6, "放不下时左对齐边距");
+        assert!((y0 - 20.0).abs() < 1e-6, "放不下时顶对齐（避开顶部悬浮工具栏）");
+
+        // 已向下平移（画板顶部在 top_margin..vh 内）→ 不动，尊重平移
+        v.pan(0.0, 300.0);
+        let before = (v.ox, v.oy);
+        v.clamp_to(doc, 800.0, 600.0, 20.0, 20.0);
+        assert_eq!((v.ox, v.oy), before);
+
+        // 放得下：中心跑出视口才拉回居中
         let mut v2 = CanvasView::new();
-        v2.fit(doc, 800.0, 600.0, 20.0, 20.0);
-        v2.pan(100.0, 0.0);
-        let before = (v2.ox, v2.oy);
-        v2.clamp_to(doc, 600.0, 600.0);
-        assert_eq!((v2.ox, v2.oy), before, "有交集时不夹取");
+        v2.fit(doc, 2000.0, 2000.0, 20.0, 20.0);
+        v2.pan(5000.0, 0.0);
+        v2.clamp_to(doc, 2000.0, 2000.0, 20.0, 20.0);
+        let (sx, sy) = v2.to_screen(doc.center());
+        assert!((sx - 1000.0).abs() < 1e-6, "拉回水平居中");
+        assert!((sy - 1000.0).abs() < 1e-6, "垂直未跑出则不动");
+
+        // 部分可见（中心在视口内）→ 不动
+        let mut v3 = CanvasView::new();
+        v3.fit(doc, 2000.0, 2000.0, 20.0, 20.0);
+        v3.pan(100.0, 100.0);
+        let before = (v3.ox, v3.oy);
+        v3.clamp_to(doc, 2000.0, 2000.0, 20.0, 20.0);
+        assert_eq!((v3.ox, v3.oy), before, "部分可见时不夹取");
 
         // 适配态：视口变化后重新 fit（fitted 保持 true）
-        let mut v3 = CanvasView::new();
-        v3.fit(doc, 800.0, 600.0, 20.0, 20.0);
-        v3.fit(doc, 400.0, 600.0, 20.0, 20.0);
-        assert!(v3.fitted);
-        assert!((v3.scale - 0.36).abs() < 1e-9, "按新视口宽度重新适配");
+        let mut v4 = CanvasView::new();
+        v4.fit(doc, 800.0, 600.0, 20.0, 20.0);
+        v4.fit(doc, 400.0, 600.0, 20.0, 20.0);
+        assert!(v4.fitted);
+        assert!((v4.scale - 0.36).abs() < 1e-9, "按新视口宽度重新适配");
     }
 }

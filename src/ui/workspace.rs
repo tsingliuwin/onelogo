@@ -379,6 +379,8 @@ impl Workspace {
                     self.doc.bounds(),
                     f32::from(bounds.size.width),
                     f32::from(bounds.size.height),
+                    40.0,
+                    96.0,
                 );
             }
             cx.notify();
@@ -513,6 +515,7 @@ impl Workspace {
             ScrollDelta::Lines(dy) => {
                 let factor = 1.15f64.powf(dy.y as f64);
                 self.view.zoom_at(factor, f32::from(mx), f32::from(my));
+                self.clamp_view();
             }
             ScrollDelta::Pixels(d) => self.view.pan(f32::from(d.x), f32::from(d.y)),
         }
@@ -582,7 +585,22 @@ impl Workspace {
         if let Some(b) = self.canvas_bounds {
             self.view.zoom_at(factor, f32::from(b.size.width) / 2.0, f32::from(b.size.height) / 2.0);
         }
+        // 缩放后画板可能放不下视口（如 100%）：对齐边距保证顶部可见，溢出可平移
+        self.clamp_view();
         cx.notify();
+    }
+
+    /// 把画板拉回可视区（放不下时顶/左对齐，跑出时居中）。
+    fn clamp_view(&mut self) {
+        if let Some(b) = self.canvas_bounds {
+            self.view.clamp_to(
+                self.doc.bounds(),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+                40.0,
+                96.0,
+            );
+        }
     }
 
     pub(crate) fn toggle_guides(&mut self, _: &ToggleGuides, _window: &mut Window, cx: &mut Context<Self>) {
