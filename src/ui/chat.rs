@@ -345,6 +345,10 @@ impl Workspace {
                 .addon(
                     InputGroupAddon::new("chat-send-row")
                         .align(InputGroupAddonAlignment::BlockEnd)
+                        // 压缩底部行：去掉上下默认内边距，只留 4px 底距；发送按钮贴右（2px）
+                        .py_0()
+                        .pb(px(4.0))
+                        .pr(px(2.0))
                         .child(div().text_xs().text_color(muted).child(model_text))
                         .child(div().flex_1())
                         .child(send),
