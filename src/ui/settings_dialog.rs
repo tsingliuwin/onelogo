@@ -164,6 +164,7 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, _window, cx| {
             dialog
                 .w(px(DIALOG_W))
+                .centered()
                 .p_0()
                 .keyboard(true)
                 .overlay_closable(true)
