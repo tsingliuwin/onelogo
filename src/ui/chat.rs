@@ -346,14 +346,14 @@ impl Workspace {
                 InputGroup::new("chat-input")
                     .w_full()
                     .focus_ring(false)
-                    .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0)).pb(px(32.0))),
+                    .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0)).pb(px(32.0)).pl(px(6.0))),
             )
             .child(
                 h_flex()
                     .id("chat-input-overlay")
                     .absolute()
-                    .bottom(px(6.0))
-                    .right(px(8.0))
+                    .bottom(px(3.0))
+                    .right(px(4.0))
                     .items_center()
                     .gap_1()
                     .px_1()
