@@ -509,12 +509,7 @@ impl Workspace {
     /// 上方一行实时显示流式输出 / 执行中的工具 / 错误。共享同一个输入框状态与发送逻辑。
     pub fn render_simple_chat(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, popover, muted, danger) = (
-            theme.border,
-            theme.popover,
-            theme.muted_foreground,
-            theme.danger,
-        );
+        let (popover, muted, danger) = (theme.popover, theme.muted_foreground, theme.danger);
         let busy = self.agent_busy;
 
         // 上方一行：最近的活动。流式文字 > 执行中的工具 > 错误 > 思考中
@@ -556,14 +551,14 @@ impl Workspace {
                 })
         };
 
-        // 胶囊输入框：与缩放条同款浮层质感；模式开关 + 发送按钮在框内右端
+        // 胶囊输入框：白底无边框（聚焦也不会出现描边），阴影提供浮层层次；
+        // 模式开关 + 发送按钮在框内右端
         let input = InputGroup::new("simple-chat-input")
             .w(px(520.0))
             .focus_ring(false)
-            .border_1()
-            .border_color(border)
+            .border_0()
             .rounded_full()
-            .bg(popover.opacity(0.95))
+            .bg(cx.theme().background)
             .shadow_md()
             .input(Textarea::new(&self.chat_input).min_h(px(22.0)).max_h(px(120.0)))
             .addon(
