@@ -40,7 +40,16 @@ impl Workspace {
             .child(
                 h_flex()
                     .items_center()
+                    .gap_1()
                     .pr(px(4.0))
+                    .child(
+                        Button::new("tb-settings")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(Lucide::Settings))
+                            .tooltip("设置")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                    )
                     .child(
                         Button::new("tb-theme")
                             .ghost()

@@ -80,7 +80,7 @@ onelogo --png 项目.onelogo.json logo.png 1024
 
 ### Agent 对话
 
-首次启动会在 `~/.onelogo/settings.json` 生成配置模板，填入 `api_key` 后重启即可：
+点击标题栏的**设置图标**（最小化按钮左边）打开设置弹窗，在「模型接口」页填好接口地址、模型和 `api_key`，点「保存」立即生效，无需重启。同样的内容也保存在 `~/.onelogo/settings.json`，可以直接编辑文件：
 
 ```json
 {

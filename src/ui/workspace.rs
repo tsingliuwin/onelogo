@@ -106,6 +106,9 @@ pub struct Workspace {
     pub draft_dir: Option<PathBuf>,
     /// 从草稿落成的文件由应用代管：agent 每改完一回就自动写回。
     pub auto_save: bool,
+    // ----- 设置弹窗 -----
+    pub settings_page: crate::ui::settings_dialog::SettingsPage,
+    pub settings_form: Option<crate::ui::settings_dialog::SettingsForm>,
     // ----- 行内重命名（文件 / 分组） -----
     /// 正在重命名的路径。
     pub renaming: Option<PathBuf>,
@@ -202,6 +205,8 @@ impl Workspace {
             renaming: None,
             rename_input: None,
             rename_sub: None,
+            settings_page: crate::ui::settings_dialog::SettingsPage::Model,
+            settings_form: None,
         }
     }
 

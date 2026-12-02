@@ -5,6 +5,7 @@ pub mod chat;
 pub mod files;
 pub mod painter;
 pub mod panels;
+pub mod settings_dialog;
 pub mod view_transform;
 pub mod workspace;
 
