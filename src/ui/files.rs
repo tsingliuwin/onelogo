@@ -86,7 +86,14 @@ pub fn to_tree(nodes: Vec<FileNode>) -> Vec<TreeItem> {
                 path,
                 name,
                 modified,
-                thumb: thumb.map(|rgba| Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))),
+                // RenderImage 要求数据是 BGRA（Windows 的图集纹理是 B8G8R8A8）；
+                // tiny-skia 输出的是 RGBA，上传前交换 R/B，否则缩略图红蓝互换
+                thumb: thumb.map(|mut rgba| {
+                    for px in rgba.pixels_mut() {
+                        px.0.swap(0, 2);
+                    }
+                    Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
+                }),
             }),
         })
         .collect()
