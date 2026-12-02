@@ -2,8 +2,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
@@ -11,24 +10,13 @@ use gpui_kit::*;
 
 use crate::color::Rgb;
 use crate::geometry::Pt;
-use crate::model::shapes::ShapeKind;
 use crate::model::templates::Pattern;
-use crate::model::Command;
 use crate::ui::actions::*;
 use crate::ui::workspace::{Tool, Workspace};
 
 fn rgba(c: Rgb) -> Rgba {
     let [r, g, b, a] = c.to_rgba();
     Rgba { r, g, b, a }
-}
-
-fn kind_icon(kind: ShapeKind) -> Lucide {
-    match kind {
-        ShapeKind::Circle => Lucide::Circle,
-        ShapeKind::Line => Lucide::Minus,
-        ShapeKind::Polygon => Lucide::Pentagon,
-        ShapeKind::Rect => Lucide::Square,
-    }
 }
 
 impl Workspace {
@@ -130,6 +118,8 @@ impl Workspace {
                             .tooltip(tip)
                             .on_click(cx.listener(move |this, _, window, cx| this.set_tool(tool, window, cx)))
                     }))
+                    // 构图模板下拉
+                    .child(self.render_templates_menu(cx))
                     .child(Separator::vertical().h(px(16.0)).mx(px(2.0)))
                     // 文档操作：保存 / 导出 / 撤销 / 重做 / 辅助线
                     .child(
@@ -256,36 +246,8 @@ impl Workspace {
             .child(text.to_string())
     }
 
-    pub fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let list_hover = cx.theme().list_hover;
-        let list_active = cx.theme().list_active;
-        let border_color = cx.theme().border;
-        let fg = cx.theme().foreground;
-
-        // 调色板
-        let swatches = h_flex().flex_wrap().gap_2().children(
-            Rgb::palette().iter().map(|&color| {
-                let selected = self.color == color;
-                let hex = color.to_hex();
-                div()
-                    .id(ElementId::NamedInteger("swatch".into(), color.0 as u64))
-                    .size(px(22.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .bg(rgba(color))
-                    .border_1()
-                    .border_color(if selected { fg } else { border_color })
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(hex.clone()).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.color = color;
-                        cx.notify();
-                    }))
-            }),
-        );
-
-        // 模板按钮
+    /// 工具栏里的「模板」下拉：8 种构图模板一键插入。
+    fn render_templates_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let center = Pt::new(self.doc.artboard.w / 2.0, self.doc.artboard.h / 2.0);
         let patterns: [(&str, Pattern); 8] = [
             ("重叠圆阵 3×3", Pattern::OverlappingCircles { c: center, r: 140.0, cols: 3, rows: 3 }),
@@ -297,162 +259,198 @@ impl Workspace {
             ("六边形 ×3", Pattern::RotatedPolygons { c: center, r: 430.0, sides: 6, copies: 3, step_deg: 20.0 }),
             ("三角形六芒星", Pattern::RotatedPolygons { c: center, r: 430.0, sides: 3, copies: 2, step_deg: 60.0 }),
         ];
-        let template_buttons = v_flex().gap_1().children(patterns.into_iter().enumerate().map(|(i, (label, pat))| {
-            Button::new(ElementId::NamedInteger("pattern".into(), i as u64))
-                .outline()
-                .small()
-                .label(label)
-                .on_click(cx.listener(move |this, _, window, cx| this.insert_pattern(pat.clone(), window, cx)))
-        }));
-
-        // 图形列表
-        let rows: Vec<AnyElement> = self
-            .doc
-            .shapes
-            .iter()
-            .rev()
-            .map(|shape| {
-                let id = shape.id;
-                let selected = self.selection.contains(&id);
-                let visible = shape.visible;
-                h_flex()
-                    .id(ElementId::NamedInteger("shape".into(), id.0))
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(list_active))
-                    .hover(|s| s.bg(list_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.selection.contains(&id) {
-                            this.select_only(id);
-                        } else {
-                            this.selection.retain(|x| *x != id);
-                        }
-                        cx.notify();
-                    }))
-                    .child(Icon::new(kind_icon(shape.geom.kind())).xsmall())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_ellipsis()
-                            .when(!visible, |d| d.opacity(0.45))
-                            .child(shape.geom.label()),
-                    )
-                    .child(
-                        Button::new(ElementId::NamedInteger("toggle-vis".into(), id.0))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(if visible { Lucide::Eye } else { Lucide::EyeOff }))
-                            .tooltip(if visible { "隐藏" } else { "显示" })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let _ = this.run(Command::SetShapeVisible(id, !visible), window, cx);
-                                // 阻止冒泡到行级 on_click（否则还会切换选中）
-                                cx.stop_propagation();
-                            })),
-                    )
-                    .child(
-                        Button::new(ElementId::NamedInteger("delete".into(), id.0))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(Lucide::Delete))
-                            .tooltip("删除")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let _ = this.run(Command::RemoveShape(id), window, cx);
-                                cx.stop_propagation();
-                            })),
-                    )
-                    .into_any_element()
+        let entity = cx.entity();
+        Button::new("tb-templates")
+            .ghost()
+            .icon(Icon::new(Lucide::LayoutTemplate))
+            .tooltip("插入构图模板")
+            .dropdown_menu(move |menu, _window, _cx| {
+                let mut menu = menu;
+                for (label, pat) in patterns.iter() {
+                    let pat = pat.clone();
+                    let entity = entity.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(*label).on_click(move |_, window, cx| {
+                            entity.update(cx, |ws, cx| ws.insert_pattern(pat.clone(), window, cx));
+                        }),
+                    );
+                }
+                menu
             })
-            .collect();
-
-        // 选中图形的操作
-        let selected = self.selection.clone();
-        let selected_section = if selected.is_empty() {
-            None
-        } else {
-            Some(
-                v_flex()
-                    .gap_2()
-                    .child(self.heading(&format!("选中图形（{}）", selected.len()), cx))
-                    .children(selected.iter().filter_map(|&id| {
-                        let s = self.doc.shape(id)?;
-                        Some(
-                            div()
-                                .text_xs()
-                                .child(format!("#{} {}", id.0, s.geom.label())),
-                        )
-                    }))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                Button::new("sel-mirror-h")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(Lucide::FlipHorizontal2))
-                                    .label("左右镜像 (Shift+H)")
-                                    .on_click(cx.listener(|this, _, window, cx| this.mirror(true, window, cx))),
-                            )
-                            .child(
-                                Button::new("sel-mirror-v")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(Lucide::FlipVertical2))
-                                    .label("上下镜像 (Shift+V)")
-                                    .on_click(cx.listener(|this, _, window, cx| this.mirror(false, window, cx))),
-                            )
-                            .child(
-                                Button::new("sel-delete")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(Lucide::Delete))
-                                    .label("删除 (Del)")
-                                    .on_click(cx.listener(|this, _, window, cx| this.delete_selected(&DeleteSelected, window, cx))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("拖动图形可移动；圆/多边形/矩形内部的填色会随之移动。"),
-                    ),
-            )
-        };
-
-        let faces = self.doc.arrangement.faces.len();
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .overflow_y_scrollbar()
-            .p_3()
-            .gap_3()
-            .bg(cx.theme().background)
-            .child(self.heading("当前填色", cx))
-            .child(swatches)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("{} 个图形，画板被分成 {} 块区域，{} 块已填色", self.doc.shapes.len(), faces, self.doc.filled_face_count())),
-            )
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(match (self.mouse_doc, self.hover_face) {
-                (Some(p), Some(f)) => format!("光标 ({:.0}, {:.0}) · 区域 #{f}{}", p.x, p.y, if self.doc.fill_color_of_face(f).is_some() { "（已填色）" } else { "" }),
-                (Some(p), None) => format!("光标 ({:.0}, {:.0}) · 画板外", p.x, p.y),
-                _ => "光标不在画布上".to_string(),
-            }))
-
-            .child(self.heading("插入构图模板", cx))
-            .child(template_buttons)
-            .child(self.heading(&format!("构建图形（{}）", self.doc.shapes.len()), cx))
-            .child(v_flex().gap_1().children(rows))
-            .children(selected_section)
+            .into_any_element()
     }
 
+    /// 画布左上角的悬浮属性面板（Excalidraw 式）：
+    /// 当前工具的属性卡（填色 + 多边形边数）+ 选中图形时的操作卡。
+    pub fn render_props_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, popover, fg) = (theme.border, theme.popover, theme.foreground);
+        let show_tool_card = self.tool != Tool::Pan;
+        let has_selection = !self.selection.is_empty();
+
+        // 工具属性卡
+        let tool_card = show_tool_card.then(|| {
+            let sides = self.polygon_sides;
+            v_flex()
+                .id("props-tool")
+                .items_start()
+                .gap_2()
+                .p(px(8.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(border)
+                .bg(popover.opacity(0.94))
+                .shadow_md()
+                .child(self.heading("当前填色", cx))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .max_w(px(170.0))
+                        .children(Rgb::palette().iter().map(|&color| {
+                            let selected = self.color == color;
+                            let hex = color.to_hex();
+                            div()
+                                .id(ElementId::NamedInteger("swatch".into(), color.0 as u64))
+                                .size(px(22.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .bg(rgba(color))
+                                .border_1()
+                                .border_color(if selected { fg } else { border })
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(hex.clone()).build(window, cx)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.color = color;
+                                    cx.notify();
+                                }))
+                        })),
+                )
+                // 多边形工具：边数
+                .when(self.tool == Tool::Polygon, |d| {
+                    d.child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(self.heading("边数", cx))
+                            .child(
+                                Button::new("sides-minus")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(Lucide::Minus))
+                                    .tooltip("减少边数")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.polygon_sides = this.polygon_sides.saturating_sub(1).max(3);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(20.0))
+                                    .text_center()
+                                    .text_sm()
+                                    .child(format!("{sides}")),
+                            )
+                            .child(
+                                Button::new("sides-plus")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(Lucide::Plus))
+                                    .tooltip("增加边数")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.polygon_sides = (this.polygon_sides + 1).min(12);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                })
+                .into_any_element()
+        });
+
+        // 选中图形操作卡
+        let sel_count = self.selection.len();
+        let sel_card = has_selection.then(|| {
+            v_flex()
+                .id("props-sel")
+                .items_start()
+                .gap_2()
+                .p(px(8.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(border)
+                .bg(popover.opacity(0.94))
+                .shadow_md()
+                .child(self.heading(&format!("选中图形（{sel_count}）"), cx))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("sel-mirror-h")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(Lucide::FlipHorizontal2))
+                                .tooltip("左右镜像 (Shift+H)")
+                                .on_click(cx.listener(|this, _, window, cx| this.mirror(true, window, cx))),
+                        )
+                        .child(
+                            Button::new("sel-mirror-v")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(Lucide::FlipVertical2))
+                                .tooltip("上下镜像 (Shift+V)")
+                                .on_click(cx.listener(|this, _, window, cx| this.mirror(false, window, cx))),
+                        )
+                        .child(
+                            Button::new("sel-delete")
+                                .ghost()
+                                .xsmall()
+                                .danger()
+                                .icon(Icon::new(Lucide::Delete))
+                                .tooltip("删除 (Del)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.delete_selected(&DeleteSelected, window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("拖动图形可移动；圆/多边形/矩形内部的填色会跟着走。"),
+                )
+                .into_any_element()
+        });
+
+        if !show_tool_card && !has_selection {
+            return div().into_any_element();
+        }
+        div()
+            .absolute()
+            .top(px(12.0))
+            .left(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            // 点击/拖动不落到画布上
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            // 悬停时不高亮它下方的区域
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                if !this.is_dragging() {
+                    cx.stop_propagation();
+                    if this.hover_face.is_some() || this.hover_shape.is_some() {
+                        this.hover_face = None;
+                        this.hover_shape = None;
+                        this.mouse_doc = None;
+                        cx.notify();
+                    }
+                }
+            }))
+            .children(tool_card)
+            .children(sel_card)
+            .into_any_element()
+    }
 }
 

@@ -772,13 +772,7 @@ impl Render for Workspace {
                                             .visible(self.show_files)
                                             .child(self.render_files(cx)),
                                     )
-                                    .child(canvas.into_any_element())
-                                    .child(
-                                        resizable_panel()
-                                            .size(px(256.0))
-                                            .flex_none()
-                                            .child(self.render_inspector(cx)),
-                                    ),
+                                    .child(canvas.into_any_element()),
                                 ),
                             ),
                     )
@@ -874,6 +868,8 @@ impl Workspace {
             .size_full())
             // Excalidraw 式悬浮工具栏：画布顶部正中
             .child(self.render_toolbar(cx))
+            // 悬浮属性面板：画布左上角（工具属性 + 选中图形操作）
+            .child(self.render_props_panel(cx))
             // 缩放悬浮条：画布右下角
             .child(self.render_zoom_bar(cx))
     }
