@@ -28,6 +28,8 @@ pub enum ChatItem {
         summary: String,
     },
     Error(String),
+    /// 进度提示（限流重试等），灰字一行。
+    Notice(String),
 }
 
 /// 对话记录滚动区的元素 id（滚动句柄按它保存）。
@@ -144,6 +146,14 @@ impl Workspace {
                     *slot = Some(ok);
                     *sum = summary;
                 }
+            }
+            AgentEvent::Notice(note) => {
+                // 开场还没收到文字的空助手气泡先撤掉，避免留一条空消息
+                if matches!(self.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
+                {
+                    self.chat.pop();
+                }
+                self.chat.push(ChatItem::Notice(note));
             }
             AgentEvent::DocChanged(doc) => {
                 self.doc = doc;
@@ -280,6 +290,14 @@ impl Workspace {
                 .text_color(theme.danger)
                 .child(Icon::new(Lucide::CircleX).xsmall())
                 .child(e.clone())
+                .into_any_element(),
+            ChatItem::Notice(note) => h_flex()
+                .items_start()
+                .gap_1()
+                .text_xs()
+                .text_color(muted)
+                .child(Icon::new(Lucide::Hourglass).xsmall())
+                .child(note.clone())
                 .into_any_element(),
         }).collect();
 

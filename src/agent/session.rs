@@ -26,6 +26,8 @@ pub enum AgentEvent {
     },
     /// 工具执行后的最新文档，UI 直接采用。
     DocChanged(Document),
+    /// 进度提示（如限流重试），聊天面板显示为一行灰字。
+    Notice(String),
     /// 回合结束，返回完整消息列表（含系统提示词），供下一轮作为历史。
     Done {
         messages: Vec<Message>,
@@ -181,7 +183,17 @@ pub fn spawn_turn(
 ) -> futures::channel::mpsc::UnboundedReceiver<AgentEvent> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     std::thread::spawn(move || {
-        run_turn(&cfg, input, doc, &tx, &crate::agent::llm::request_blocking, &cancel);
+        let hook = |note: &str| {
+            let _ = tx.unbounded_send(AgentEvent::Notice(note.to_string()));
+        };
+        run_turn(
+            &cfg,
+            input,
+            doc,
+            &tx,
+            &|cfg, msgs, tools| crate::agent::llm::request_blocking_with_hook(cfg, msgs, tools, &hook),
+            &cancel,
+        );
     });
     rx
 }

@@ -204,3 +204,79 @@ fn settings_roundtrip_and_defaults() {
     assert!(partial.llm.is_configured());
     assert!(partial.show_files, "缺失的 show_files 默认 true");
 }
+
+/// 极简 HTTP 服务：按脚本顺序每个连接回一次响应（状态码、额外头、body）。
+fn serve(script: Vec<(u16, &'static str, String)>) -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        for (status, extra, body) in script {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut buf = vec![0u8; len];
+            std::io::Read::read_exact(&mut reader, &mut buf).unwrap();
+            let mut resp = format!(
+                "HTTP/1.1 {status} S\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            );
+            resp.push_str(extra);
+            resp.push_str("\r\n");
+            resp.push_str(&body);
+            std::io::Write::write_all(&mut stream, resp.as_bytes()).unwrap();
+            std::io::Write::flush(&mut stream).unwrap();
+        }
+    });
+    (url, handle)
+}
+
+fn notes_sink() -> (
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    impl Fn(&str) + Clone,
+) {
+    let notes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = notes.clone();
+    (notes, move |n: &str| sink.lock().unwrap().push(n.to_string()))
+}
+
+#[test]
+fn rate_limit_retries_then_succeeds() {
+    let ok_body = sse(&[json!({"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]})]);
+    let (url, handle) = serve(vec![
+        (429, "Retry-After: 0\r\n", "{}".into()),
+        (429, "Retry-After: 0\r\n", "{}".into()),
+        (200, "", ok_body),
+    ]);
+    let mut cfg = LlmConfig::default();
+    cfg.base_url = url;
+    let (notes, hook) = notes_sink();
+    let events =
+        llm::request_blocking_with_hook(&cfg, &[Message::user("hi")], &json!([]), &hook).unwrap();
+    handle.join().unwrap();
+    assert!(matches!(events.last(), Some(LlmEvent::Done(_))));
+    assert_eq!(notes.lock().unwrap().len(), 2, "两次限流各报告一次重试");
+}
+
+#[test]
+fn rate_limit_gives_up_after_three_retries() {
+    let (url, handle) = serve(vec![(429, "Retry-After: 0\r\n", "slow down".to_string()); 4]);
+    let mut cfg = LlmConfig::default();
+    cfg.base_url = url;
+    let (notes, hook) = notes_sink();
+    let err = llm::request_blocking_with_hook(&cfg, &[Message::user("hi")], &json!([]), &hook)
+        .unwrap_err();
+    handle.join().unwrap();
+    assert!(err.contains("429"), "{err}");
+    assert!(err.contains("已重试 3 次"), "{err}");
+    assert_eq!(notes.lock().unwrap().len(), 3);
+}

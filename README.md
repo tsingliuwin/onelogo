@@ -14,7 +14,7 @@ Rust + [GPUI Kit](https://gpui-kit.com)（gpui-kit 0.12 / gpui-pre 0.3.15），�
 
 ```bash
 cargo run        # 启动应用
-cargo test       # 33 个测试：几何性质、文档模型、文件扫描、Agent 循环、导出
+cargo test       # 38 个测试：几何性质、文档模型、文件扫描、Agent 循环与限流重试、导出
 ```
 
 ## 使用
@@ -80,7 +80,7 @@ onelogo --png 项目.onelogo.json logo.png 1024
 
 ### Agent 对话
 
-点击标题栏的**设置图标**（最小化按钮左边）打开设置弹窗：「模型」页填好接口地址、模型和 `api_key`，点「保存」立即生效，无需重启；「通用」页可选择浅色 / 深色 / 跟随系统外观。右上角「打开配置文件」会直接打开 `~/.onelogo/settings.json`，也可以手动编辑：
+点击标题栏的**设置图标**（最小化按钮左边）打开设置弹窗：「模型」页填好模型地址、模型和 `api_key`，点「保存」立即生效，无需重启；「通用」页可选择浅色 / 深色 / 跟随系统外观。也可以手动编辑 `~/.onelogo/settings.json`：
 
 ```json
 {
@@ -97,6 +97,8 @@ onelogo --png 项目.onelogo.json logo.png 1024
 - 任何 **OpenAI 兼容**的 function calling 接口都可以：改 `base_url` 与 `model`。
 - 智谱 Coding Plan 用户请改用套餐端点 `https://open.bigmodel.cn/api/coding/paas/v4`（是否允许用于非编程场景请自行确认套餐条款）。
 - 环境变量 `ONELOGO_API_KEY` / `ONELOGO_BASE_URL` / `ONELOGO_MODEL` 优先于文件。
+- 模型返回 **429 限流**时自动重试 3 次：等待时间优先取响应头 `Retry-After`（上限 30 秒），否则按 1s / 2s / 4s 退避；
+  重试进度在对话面板显示为灰字一行，重试耗尽才报错。
 
 在右侧对话面板输入需求（Enter 发送，Shift+Enter 换行；输入框随内容自动增高）。如果当前画布是文件夹里「新建 logo」开的草稿，
 发出第一句话时会自动落成文件并用你的描述命名，Agent 每改完一回自动写回。

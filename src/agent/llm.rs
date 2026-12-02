@@ -223,39 +223,94 @@ pub fn parse_sse(text: &str) -> Result<Vec<LlmEvent>, String> {
     Ok(events)
 }
 
-/// 发起一次阻塞式流式请求，读完整条 SSE 后返回事件序列。
+/// 429 限流后的最大重试次数（即最多请求 4 次）。
+pub const MAX_RATE_LIMIT_RETRIES: u32 = 3;
+
+/// 重试进度回调：UI 用它把「限流重试中」显示到聊天面板。
+pub type RetryHook<'a> = dyn Fn(&str) + 'a;
+
+/// 发起一次阻塞式流式请求，读完整条 SSE 后返回事件序列。429 自动重试。
 pub fn request_blocking(
     cfg: &LlmConfig,
     messages: &[Message],
     tools: &Value,
 ) -> Result<Vec<LlmEvent>, String> {
+    request_blocking_with_hook(cfg, messages, tools, &|_| {})
+}
+
+/// 同 [`request_blocking`]，每次限流重试前调用 `hook` 报告进度。
+pub fn request_blocking_with_hook(
+    cfg: &LlmConfig,
+    messages: &[Message],
+    tools: &Value,
+    hook: &RetryHook<'_>,
+) -> Result<Vec<LlmEvent>, String> {
     let body = build_request(cfg, messages, tools);
-    let mut resp = ureq::post(cfg.chat_url())
-        .header("Authorization", &format!("Bearer {}", cfg.api_key))
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
-        .send_json(&body)
-        .map_err(|e| format!("请求失败：{e}"))?;
-    if !(200..300).contains(&resp.status().as_u16()) {
-        let status = resp.status();
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(format!("接口返回 {status}：{}", text.chars().take(500).collect::<String>()));
-    }
-    let mut state = StreamState::default();
-    let mut events = Vec::new();
-    let reader = resp.body_mut().as_reader();
-    for line in std::io::BufReader::new(reader).lines() {
-        let line = line.map_err(|e| format!("读取响应失败：{e}"))?;
-        if let Some(data) = line.strip_prefix("data:") {
-            for ev in state.feed(data)? {
-                let is_done = matches!(ev, LlmEvent::Done(_));
-                events.push(ev);
-                if is_done {
-                    return Ok(events);
+    // 4xx/5xx 也作为响应返回，才能读到 Retry-After 并决定是否重试
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut attempt = 0;
+    loop {
+        let mut resp = agent
+            .post(cfg.chat_url())
+            .header("Authorization", &format!("Bearer {}", cfg.api_key))
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .send_json(&body)
+            .map_err(|e| format!("请求失败：{e}"))?;
+        let status = resp.status().as_u16();
+        if status == 429 && attempt < MAX_RATE_LIMIT_RETRIES {
+            let wait = retry_wait(&resp, attempt);
+            attempt += 1;
+            hook(&format!(
+                "模型限流（429），{} 秒后重试（{attempt}/{MAX_RATE_LIMIT_RETRIES}）",
+                wait.as_secs()
+            ));
+            std::thread::sleep(wait);
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            let text = resp.body_mut().read_to_string().unwrap_or_default();
+            let tried = if status == 429 {
+                format!("（已重试 {MAX_RATE_LIMIT_RETRIES} 次）")
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "接口返回 {status}{tried}：{}",
+                text.chars().take(500).collect::<String>()
+            ));
+        }
+        let mut state = StreamState::default();
+        let mut events = Vec::new();
+        let reader = resp.body_mut().as_reader();
+        for line in std::io::BufReader::new(reader).lines() {
+            let line = line.map_err(|e| format!("读取响应失败：{e}"))?;
+            if let Some(data) = line.strip_prefix("data:") {
+                for ev in state.feed(data)? {
+                    let is_done = matches!(ev, LlmEvent::Done(_));
+                    events.push(ev);
+                    if is_done {
+                        return Ok(events);
+                    }
                 }
             }
         }
+        events.extend(state.finish());
+        return Ok(events);
     }
-    events.extend(state.finish());
-    Ok(events)
+}
+
+/// 重试等待：优先服务端 Retry-After（秒，上限 30），否则指数退避 1s/2s/4s。
+fn retry_wait(resp: &ureq::http::Response<ureq::Body>, attempt: u32) -> std::time::Duration {
+    let secs = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| s.min(30))
+        .unwrap_or(1 << attempt);
+    std::time::Duration::from_secs(secs)
 }
