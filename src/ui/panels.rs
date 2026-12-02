@@ -3,7 +3,6 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar};
@@ -426,7 +425,6 @@ impl Workspace {
             )
         };
 
-        let show_guides = self.show_guides;
         let faces = self.doc.arrangement.faces.len();
         v_flex()
             .size_full()
@@ -437,20 +435,6 @@ impl Workspace {
             .bg(cx.theme().background)
             .child(self.heading("当前填色", cx))
             .child(swatches)
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(self.heading("构建辅助线", cx))
-                    .child(
-                        Switch::new("inspector-guides")
-                            .checked(show_guides)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.show_guides = *checked;
-                                cx.notify();
-                            })),
-                    ),
-            )
             .child(
                 div()
                     .text_xs()
