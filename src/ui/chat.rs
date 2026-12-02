@@ -2,9 +2,9 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, Textarea};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, WindowExt};
 use futures::StreamExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -343,31 +343,33 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.chat_clear(window, cx))),
             );
 
-        // 无分割线：输入区与消息流靠留白分隔；多行输入自动增高（上限 160px）
-        let input = h_flex()
-            .items_end()
-            .gap_2()
-            .p_2()
-            .child(
-                div()
-                    .flex_1()
-                    .child(Textarea::new(&self.chat_input).min_h(px(64.0)).max_h(px(160.0))),
-            )
-            .child(if busy {
-                Button::new("chat-send-slot")
-                    .ghost()
-                    .icon(Icon::new(Lucide::LoaderCircle))
-                    .disabled(true)
-                    .into_any_element()
-            } else {
-                Button::new("chat-send")
-                    .primary()
-                    .icon(Icon::new(Lucide::SendHorizontal))
-                    .tooltip("发送 (Enter)")
-                    .disabled(!configured)
-                    .on_click(cx.listener(|this, _, window, cx| this.chat_send(window, cx)))
-                    .into_any_element()
-            });
+        // 发送按钮放在输入框内右下角：InputGroup 的行尾附加物，self_end 贴底。
+        // 无分割线：输入区与消息流靠留白分隔；多行输入自动增高（上限 160px）。
+        let entity = cx.entity();
+        let send = if busy {
+            InputGroupButton::new("chat-send")
+                .icon(Icon::new(Lucide::SendHorizontal))
+                .loading(true)
+                .tooltip("生成中…")
+        } else {
+            InputGroupButton::new("chat-send")
+                .icon(Icon::new(Lucide::SendHorizontal))
+                .tooltip("发送 (Enter)")
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |ws, cx| ws.chat_send(window, cx));
+                })
+        };
+        let input = div().p_2().child(
+            InputGroup::new("chat-input")
+                .w_full()
+                .input(Textarea::new(&self.chat_input).max_h(px(160.0)))
+                .addon(
+                    InputGroupAddon::new("chat-send-addon")
+                        .align(InputGroupAddonAlignment::InlineEnd)
+                        .self_end()
+                        .child(send),
+                ),
+        );
 
         v_flex()
             .size_full()
