@@ -238,13 +238,7 @@ impl Workspace {
                     Some(dir) => self.add_workspace(dir.to_path_buf()),
                     None => self.reload_folders(),
                 }
-                window.push_notification(
-                    gpui_kit::component::notification::Notification::success(format!(
-                        "已打开 {}",
-                        path.display()
-                    )),
-                    cx,
-                );
+                // 打开是高频操作，成功不弹提示（失败才提示），界面上的选中行已是反馈
                 cx.notify();
             }
             Err(e) => window.push_notification(
