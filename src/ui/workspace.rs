@@ -640,7 +640,7 @@ impl Workspace {
         if path.extension().map(|e| e != "json").unwrap_or(true) {
             path.set_extension("onelogo.json");
         }
-        match project::save(&self.doc, &path) {
+        match project::save_with_chat(&self.doc, &self.chat_messages, &path) {
             Ok(()) => {
                 self.file_path = Some(path.clone());
                 self.dirty = false;

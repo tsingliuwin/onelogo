@@ -196,12 +196,14 @@ impl Workspace {
     /// 打开一个项目文件：文件在某个工作区里时只展开祖先并刷新，
     /// 不在任何工作区时把所在文件夹加为新工作区。草稿画布被切换走即丢弃（不进撤销栈）。
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        match project::load(path) {
-            Ok(doc) => {
+        match project::load_with_chat(path) {
+            Ok((doc, chat_messages)) => {
                 if self.draft_dir.is_none() {
                     self.history.record(self.doc.clone());
                 }
                 self.doc = doc;
+                self.chat_messages = chat_messages;
+                self.chat = crate::ui::chat::items_from_messages(&self.chat_messages);
                 self.file_path = Some(path.to_path_buf());
                 self.draft_dir = None;
                 self.auto_save = false;
@@ -240,6 +242,8 @@ impl Workspace {
     pub fn new_draft(&mut self, dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
         self.doc = Document::new(Default::default());
         self.history = History::new(200);
+        self.chat.clear();
+        self.chat_messages.clear();
         self.file_path = None;
         self.dirty = false;
         self.draft_dir = Some(dir.clone());

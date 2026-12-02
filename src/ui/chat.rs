@@ -9,6 +9,7 @@ use futures::StreamExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::agent::llm::Message;
 use crate::agent::session::{self, AgentEvent, TurnInput};
 use crate::ui::workspace::Workspace;
 
@@ -51,6 +52,50 @@ fn compact_args(args: &serde_json::Value) -> String {
     } else {
         s
     }
+}
+
+/// 打开项目文件时，从保存的消息历史重建聊天面板的展示行。
+/// 工具行按 assistant.tool_calls 与后续 tool 消息的先后顺序配对，补上执行结果。
+pub fn items_from_messages(messages: &[Message]) -> Vec<ChatItem> {
+    let mut items: Vec<ChatItem> = Vec::new();
+    let mut pending_tools: std::collections::VecDeque<usize> = Default::default();
+    for m in messages {
+        match m.role.as_str() {
+            "user" => items.push(ChatItem::User(m.content.clone())),
+            "assistant" => {
+                if !m.content.is_empty() {
+                    items.push(ChatItem::Assistant {
+                        text: m.content.clone(),
+                        streaming: false,
+                    });
+                }
+                for tc in m.tool_calls.iter().flatten() {
+                    pending_tools.push_back(items.len());
+                    items.push(ChatItem::Tool {
+                        name: tc.function.name.clone(),
+                        args: compact_args(&tc.args().unwrap_or(serde_json::json!({}))),
+                        ok: None,
+                        summary: String::new(),
+                    });
+                }
+            }
+            "tool" => {
+                let payload: serde_json::Value =
+                    serde_json::from_str(&m.content).unwrap_or_default();
+                let ok = !payload.get("error").filter(|e| !e.is_null()).is_some();
+                let summary = session::summarize(&payload);
+                if let Some(i) = pending_tools.pop_front() {
+                    if let Some(ChatItem::Tool { ok: slot, summary: sum, .. }) = items.get_mut(i) {
+                        *slot = Some(ok);
+                        *sum = summary;
+                    }
+                }
+            }
+            // 系统提示词不展示
+            _ => {}
+        }
+    }
+    items
 }
 
 impl Workspace {

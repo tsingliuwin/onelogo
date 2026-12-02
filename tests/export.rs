@@ -57,6 +57,9 @@ fn project_file_roundtrip_and_cli_export() {
     assert_eq!(back.shapes, doc.shapes);
     assert_eq!(back.filled_face_count(), doc.filled_face_count());
     assert!(project::load(&tmp("missing.onelogo.json")).is_err());
+    // 无历史的文件读出来是空会话
+    let (_, chat) = project::load_with_chat(&path).unwrap();
+    assert!(chat.is_empty());
 
     // 命令行导出
     let exe = env!("CARGO_BIN_EXE_onelogo");
@@ -80,4 +83,47 @@ fn project_file_roundtrip_and_cli_export() {
 
     let bad = std::process::Command::new(exe).args(["--nope"]).status().unwrap();
     assert!(!bad.success());
+}
+
+#[test]
+fn project_file_roundtrips_chat_history() {
+    use onelogo::agent::llm::{Message, ToolCall};
+    use onelogo::ui::chat::{items_from_messages, ChatItem};
+
+    let doc = samples::mandala();
+    let path = tmp("with-chat.onelogo.json");
+    let mut messages = vec![Message::user("画一个咖啡杯 logo")];
+    let turn = onelogo::agent::llm::AssistantTurn {
+        text: "先加两个重叠圆".into(),
+        tool_calls: vec![ToolCall::new("c1", "add_circle", r#"{"x":512,"y":512,"r":300}"#)],
+    };
+    messages.push(turn.to_message());
+    messages.push(Message::tool("c1", r#"{"ids":[1]}"#.into()));
+    messages.push(Message::user("再加一个矩形"));
+
+    project::save_with_chat(&doc, &messages, &path).unwrap();
+    let (back, chat) = project::load_with_chat(&path).unwrap();
+    assert_eq!(back.shapes, doc.shapes);
+    assert_eq!(chat, messages);
+
+    // 重建的展示行：用户/助手气泡 + 工具行带执行结果
+    let items = items_from_messages(&chat);
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0], ChatItem::User("画一个咖啡杯 logo".into()));
+    match &items[1] {
+        ChatItem::Assistant { text, streaming } => {
+            assert_eq!(text, "先加两个重叠圆");
+            assert!(!*streaming);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    match &items[2] {
+        ChatItem::Tool { name, ok, summary, .. } => {
+            assert_eq!(name, "add_circle");
+            assert_eq!(*ok, Some(true));
+            assert_eq!(summary, "新增 1 个图形");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(items[3], ChatItem::User("再加一个矩形".into()));
 }
