@@ -32,7 +32,7 @@ pub struct SettingsForm {
 const DIALOG_W: f32 = 780.0;
 const NAV_W: f32 = 176.0;
 /// 内容区固定高度：切换页面时弹窗大小不变。
-const BODY_H: f32 = 400.0;
+const BODY_H: f32 = 520.0;
 
 fn new_input(
     window: &mut Window,
