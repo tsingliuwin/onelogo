@@ -111,7 +111,7 @@ impl Workspace {
                             }
                         }
                     }))
-                    // 最左：目录面板开关 + 对话简易模式开关
+                    // 最左：目录面板开关（简易模式开关在输入框发送按钮旁）
                     .child(
                         Button::new("tb-files")
                             .ghost()
@@ -119,14 +119,6 @@ impl Workspace {
                             .selected(self.show_files)
                             .tooltip("显示 / 隐藏文件面板 (Ctrl+Shift+F)")
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx))),
-                    )
-                    .child(
-                        Button::new("tb-chat-simple")
-                            .ghost()
-                            .icon(Icon::new(Lucide::MessageSquare))
-                            .selected(self.chat_simple)
-                            .tooltip("对话简易模式：收起右侧面板，画布底部胶囊输入")
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_chat_mode(window, cx))),
                     )
                     .child(Separator::vertical().h(px(16.0)).mx(px(2.0)))
                     // 绘制工具

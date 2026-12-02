@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, Textarea};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, FocusableExt, Icon, Sizable, WindowExt};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, FocusableExt, Icon, Selectable, Sizable, WindowExt};
 use futures::StreamExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -449,6 +449,15 @@ impl Workspace {
 
         // 输入框：模型名 + 发送/停止按钮都在框内右下；焦点不加粗边框
         let entity = cx.entity();
+        // 简易模式开关：发送按钮左边（完整面板里）
+        let mode_entity = cx.entity();
+        let chat_mode = InputGroupButton::new("chat-mode")
+            .icon(Icon::new(Lucide::MessageSquare))
+            .selected(self.chat_simple)
+            .tooltip("对话简易模式：收起面板，画布底部胶囊输入")
+            .on_click(move |_, window, cx| {
+                mode_entity.update(cx, |ws, cx| ws.toggle_chat_mode(window, cx));
+            });
         let send = if busy {
             InputGroupButton::new("chat-send")
                 .icon(Icon::new(Lucide::Square))
@@ -464,7 +473,7 @@ impl Workspace {
                     entity.update(cx, |ws, cx| ws.chat_send(window, cx));
                 })
         };
-        // 完全用 InputGroup 自带的布局：多行文本在上，底部附加物行放模型名 + 发送按钮。
+        // 完全用 InputGroup 自带的布局：多行文本在上，底部附加物行放模型名 + 模式开关 + 发送按钮。
         // 不手动叠浮层、不手动调内边距。
         let model_text = if configured { model } else { "未配置模型".to_string() };
         let input = div().p_2().child(
@@ -483,6 +492,7 @@ impl Workspace {
                         .pr(px(2.0))
                         .child(div().text_xs().text_color(muted).child(model_text))
                         .child(div().flex_1())
+                        .child(chat_mode)
                         .child(send),
                 ),
         );
@@ -521,6 +531,15 @@ impl Workspace {
         };
 
         let entity = cx.entity();
+        // 简易模式开关：发送按钮左边（胶囊里）
+        let mode_entity = cx.entity();
+        let chat_mode = InputGroupButton::new("simple-chat-mode")
+            .icon(Icon::new(Lucide::MessageSquare))
+            .selected(true)
+            .tooltip("切回完整对话面板")
+            .on_click(move |_, window, cx| {
+                mode_entity.update(cx, |ws, cx| ws.toggle_chat_mode(window, cx));
+            });
         let send = if busy {
             InputGroupButton::new("simple-chat-send")
                 .icon(Icon::new(Lucide::Square))
@@ -537,7 +556,7 @@ impl Workspace {
                 })
         };
 
-        // 胶囊输入框：与缩放条同款浮层质感；发送按钮在框内右端
+        // 胶囊输入框：与缩放条同款浮层质感；模式开关 + 发送按钮在框内右端
         let input = InputGroup::new("simple-chat-input")
             .w(px(520.0))
             .focus_ring(false)
@@ -550,6 +569,7 @@ impl Workspace {
             .addon(
                 InputGroupAddon::new("simple-send")
                     .align(InputGroupAddonAlignment::InlineEnd)
+                    .child(chat_mode)
                     .child(send),
             );
 
