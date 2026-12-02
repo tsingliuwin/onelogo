@@ -34,6 +34,8 @@ pub enum AgentEvent {
     DocChanged(Document),
     /// 进度提示（如限流重试），聊天面板显示为一行灰字。
     Notice(String),
+    /// 早期对话已压缩为摘要：上下文从摘要重新开始，展示不变，插一条分隔线。
+    Compacted(usize),
     /// 回合结束，返回完整消息列表（含系统提示词），供下一轮作为历史；
     /// summary 为压缩后的早期对话摘要。
     Done {
@@ -241,10 +243,9 @@ fn compact(
             *summary = Some(text.trim().to_string());
             *history = recent.to_vec();
             if let Some(path) = doc_path {
-                let _ = session_store::append_compaction(path, summary.as_deref().unwrap());
-                let _ = session_store::append(path, history);
+                let _ = session_store::append_compaction(path, summary.as_deref().unwrap(), keep);
             }
-            send(AgentEvent::Notice(format!("已将 {split} 条早期对话压缩为摘要")));
+            send(AgentEvent::Compacted(split));
         }
         None => {
             *history = recent.to_vec();

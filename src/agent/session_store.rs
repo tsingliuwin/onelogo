@@ -1,8 +1,9 @@
 //! 会话存储：`~/.onelogo/sessions/<logo路径哈希>.jsonl`，一个 logo 文件对应一个会话文件。
 //!
 //! JSONL 一行一条：普通行是一条消息（role/content/tool_calls…，即 `Message` 的 JSON），
-//! `{"summary":"…"}` 行是压缩标记——其之前的所有行视为已被该摘要取代，之后的行照常生效。
-//! 追加写：每回合只 append 新行；压缩时 append 一条 summary 行，再补写保留下来的近期消息。
+//! `{"summary":"…","keep":N}` 行是压缩标记——该行之前的消息已被摘要取代，但其中最后
+//! `keep` 条仍是活跃上下文。文件里从不重写、从不删除，因此**展示**永远可以从全部行重建
+//! （压缩点显示一条分隔线），而**发给模型的上下文**只是最后一次压缩之后的活跃消息。
 
 use crate::agent::llm::Message;
 use crate::settings;
@@ -28,6 +29,8 @@ pub fn load(doc_path: &Path) -> SessionData {
 
 pub(crate) fn load_in(sessions: &Path, doc_path: &Path) -> SessionData {
     let mut data = SessionData::default();
+    // 活跃消息从 display 的哪个下标开始（压缩行把它推到更靠后的位置）
+    let mut live_start = 0usize;
     let path = session_path_in(sessions, doc_path);
     let Ok(text) = std::fs::read_to_string(path) else {
         return data;
@@ -42,13 +45,19 @@ pub(crate) fn load_in(sessions: &Path, doc_path: &Path) -> SessionData {
         };
         if let Some(s) = v.get("summary").and_then(|s| s.as_str()) {
             data.summary = Some(s.to_string());
-            data.messages.clear();
+            // keep 缺省 0：其之前的消息全部被摘要取代
+            let keep = v.get("keep").and_then(|k| k.as_u64()).unwrap_or(0) as usize;
+            live_start = data.display.len().saturating_sub(keep);
+            data.dividers.push(live_start);
         } else if let Ok(m) = serde_json::from_value::<Message>(v) {
             if m.role != "system" {
-                data.messages.push(m);
+                data.display.push(m);
             }
         }
     }
+    // 活跃上下文 = 最后一次压缩点之后的全部消息
+    let live_start = live_start.min(data.display.len());
+    data.messages = data.display[live_start..].to_vec();
     data
 }
 
@@ -65,14 +74,10 @@ pub(crate) fn append_in(sessions: &Path, doc_path: &Path, msgs: &[Message]) -> R
     )
 }
 
-/// 追加压缩标记行。
-pub fn append_compaction(doc_path: &Path, summary: &str) -> Result<(), String> {
-    let line = serde_json::json!({ "summary": summary }).to_string();
-    append_lines(
-        &sessions_dir(),
-        doc_path,
-        std::iter::once(Ok(line)),
-    )
+/// 追加压缩标记行：`keep` 是压缩前历史里保留为活跃上下文的消息条数。
+pub fn append_compaction(doc_path: &Path, summary: &str, keep: usize) -> Result<(), String> {
+    let line = serde_json::json!({ "summary": summary, "keep": keep }).to_string();
+    append_lines(&sessions_dir(), doc_path, std::iter::once(Ok(line)))
 }
 
 /// 整体重写（迁移旧数据、清空会话时用）。
@@ -142,8 +147,12 @@ fn fnv1a(s: &str) -> u64 {
 pub struct SessionData {
     /// 最近一次压缩的摘要（无压缩为 None）。
     pub summary: Option<String>,
-    /// 摘要之后的活跃消息（不含 system）。
+    /// 发给模型的活跃消息：最后一次压缩之后的近期消息（不含 system）。
     pub messages: Vec<Message>,
+    /// 展示用的全部消息（含被压缩取代的早期消息）。
+    pub display: Vec<Message>,
+    /// 在 `display` 的这些下标前显示「已压缩」分隔线。
+    pub dividers: Vec<usize>,
 }
 
 #[cfg(test)]
@@ -182,18 +191,24 @@ pub(crate) mod tests {
         let loaded = load_in(&dir, &doc);
         assert_eq!(loaded.summary, None);
         assert_eq!(loaded.messages, msgs);
+        assert_eq!(loaded.display, msgs);
+        assert!(loaded.dividers.is_empty());
 
-        // 压缩：summary 行取代之前所有消息，再补写保留部分
+        // 压缩：keep=2 → 前 2 条被摘要取代，后 2 条仍是活跃上下文；
+        // 展示不变（还是全部 4 条），分隔线位置 = 2
         let path = session_path_in(&dir, &doc);
-        std::fs::write(&path, format!("{}\n", r#"{"summary":"用户要咖啡杯 logo，已加一个圆。"}"#)).unwrap();
-        let kept = msgs[2..].to_vec();
-        append_in(&dir, &doc, &kept).unwrap();
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str(r#"{"summary":"用户要咖啡杯 logo。","keep":2}"#);
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+        append_in(&dir, &doc, &[Message::user("继续")]).unwrap();
         let loaded = load_in(&dir, &doc);
-        assert_eq!(
-            loaded.summary.as_deref(),
-            Some("用户要咖啡杯 logo，已加一个圆。")
-        );
-        assert_eq!(loaded.messages, kept);
+        assert_eq!(loaded.summary.as_deref(), Some("用户要咖啡杯 logo。"));
+        // 上下文：压缩点后的 2 条 + 新增 1 条
+        assert_eq!(loaded.messages, vec![msgs[2].clone(), msgs[3].clone(), Message::user("继续")]);
+        // 展示：完整历史 5 条，分隔线在 2
+        assert_eq!(loaded.display.len(), 5);
+        assert_eq!(loaded.dividers, vec![2]);
     }
 
     #[test]

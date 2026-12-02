@@ -290,11 +290,15 @@ fn history_compacts_and_persists_session() {
     std::fs::create_dir_all(&dir).unwrap();
     let doc_path: PathBuf = dir.join("logo.onelogo.json");
     let doc_path_for_check = doc_path.clone();
+    // session_store 用全局 sessions 目录：开头先清掉历史残留，保证测试隔离
+    onelogo::agent::session_store::remove(&doc_path);
 
     // 5 条历史，阈值 3 → 压掉 3 条、保留 2 条
     let history: Vec<Message> = (0..5)
         .map(|i| Message::user(&format!("历史{i}")))
         .collect();
+    // 前几回合的消息已在会话文件里（每回合追加写）
+    onelogo::agent::session_store::append(&doc_path, &history).unwrap();
     let script = vec![
         vec![LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
             text: "用户要求画圆并保持简洁。".into(),
@@ -329,8 +333,8 @@ fn history_compacts_and_persists_session() {
     while let Ok(Some(ev)) = rx.try_next() {
         events.push(ev);
     }
-    // 压缩通知
-    assert!(events.iter().any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("已将 3 条早期对话压缩为摘要"))));
+    // 压缩事件：展示不变，插分隔线
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Compacted(3))));
     let done = events.iter().rev().find_map(|e| match e {
         AgentEvent::Done { messages, summary, .. } => Some((messages.clone(), summary.clone())),
         _ => None,
@@ -343,12 +347,18 @@ fn history_compacts_and_persists_session() {
     assert_eq!(messages[2].content, "历史4");
     assert_eq!(messages[4].content, "完成");
 
-    // 会话文件：压缩行 + 保留 2 条 + 本回合 2 条
+    // 会话文件：compat 行 keep=2，不重写保留消息；上下文 = 保留 2 条 + 本回合 2 条
     let session = onelogo::agent::session_store::load(&doc_path_for_check);
     assert_eq!(session.summary.as_deref(), Some("用户要求画圆并保持简洁。"));
     let roles: Vec<&str> = session.messages.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, vec!["user", "user", "user", "assistant"]);
     assert_eq!(session.messages[2].content, "继续");
+    // 展示：完整 5 条历史 + 本回合 2 条，分隔线在第 3 条前
+    assert_eq!(session.display.len(), 7);
+    assert_eq!(session.dividers, vec![3]);
+    let items = onelogo::ui::chat::items_from_display(&session.display, &session.dividers);
+    assert!(matches!(items[3], onelogo::ui::chat::ChatItem::Compacted));
+    assert_eq!(items.len(), 8);
     // session_store 用的是全局 sessions 目录，测试结束要清掉写进去的会话文件
     onelogo::agent::session_store::remove(&doc_path_for_check);
     let _ = std::fs::remove_dir_all(&dir);

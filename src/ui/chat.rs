@@ -31,8 +31,8 @@ pub enum ChatItem {
     Error(String),
     /// 进度提示（限流重试等），灰字一行。
     Notice(String),
-    /// 压缩后的早期对话摘要。
-    Summary(String),
+    /// 分隔线：其上的早期对话已被压缩为摘要（展示保留全部历史）。
+    Compacted,
 }
 
 /// 对话记录滚动区的元素 id（滚动句柄按它保存）。
@@ -56,38 +56,29 @@ fn compact_args(args: &serde_json::Value) -> String {
     }
 }
 
-/// 打开项目文件时，从保存的消息历史重建聊天面板的展示行。
-/// 有压缩摘要时在最前面加一条摘要块。
-pub fn items_from_messages_with_summary(
-    messages: &[Message],
-    summary: Option<String>,
-) -> Vec<ChatItem> {
-    let mut items = Vec::new();
-    if let Some(s) = summary {
-        items.push(ChatItem::Summary(s));
-    }
-    items.extend(items_from_messages(messages));
-    items
+/// 展示行重建器：把消息逐条转成 ChatItem，工具行按 assistant.tool_calls 与
+/// 后续 tool 消息的先后顺序配对补上执行结果。
+#[derive(Default)]
+struct Rebuilder {
+    items: Vec<ChatItem>,
+    /// 已压入但还没等到 tool 结果的工具行下标。
+    pending_tools: std::collections::VecDeque<usize>,
 }
 
-/// 打开项目文件时，从保存的消息历史重建聊天面板的展示行。
-/// 工具行按 assistant.tool_calls 与后续 tool 消息的先后顺序配对，补上执行结果。
-pub fn items_from_messages(messages: &[Message]) -> Vec<ChatItem> {
-    let mut items: Vec<ChatItem> = Vec::new();
-    let mut pending_tools: std::collections::VecDeque<usize> = Default::default();
-    for m in messages {
+impl Rebuilder {
+    fn feed(&mut self, m: &Message) {
         match m.role.as_str() {
-            "user" => items.push(ChatItem::User(m.content.clone())),
+            "user" => self.items.push(ChatItem::User(m.content.clone())),
             "assistant" => {
                 if !m.content.is_empty() {
-                    items.push(ChatItem::Assistant {
+                    self.items.push(ChatItem::Assistant {
                         text: m.content.clone(),
                         streaming: false,
                     });
                 }
                 for tc in m.tool_calls.iter().flatten() {
-                    pending_tools.push_back(items.len());
-                    items.push(ChatItem::Tool {
+                    self.pending_tools.push_back(self.items.len());
+                    self.items.push(ChatItem::Tool {
                         name: tc.function.name.clone(),
                         args: compact_args(&tc.args().unwrap_or(serde_json::json!({}))),
                         ok: None,
@@ -100,8 +91,10 @@ pub fn items_from_messages(messages: &[Message]) -> Vec<ChatItem> {
                     serde_json::from_str(&m.content).unwrap_or_default();
                 let ok = !payload.get("error").filter(|e| !e.is_null()).is_some();
                 let summary = session::summarize(&payload);
-                if let Some(i) = pending_tools.pop_front() {
-                    if let Some(ChatItem::Tool { ok: slot, summary: sum, .. }) = items.get_mut(i) {
+                if let Some(i) = self.pending_tools.pop_front() {
+                    if let Some(ChatItem::Tool { ok: slot, summary: sum, .. }) =
+                        self.items.get_mut(i)
+                    {
                         *slot = Some(ok);
                         *sum = summary;
                     }
@@ -111,7 +104,28 @@ pub fn items_from_messages(messages: &[Message]) -> Vec<ChatItem> {
             _ => {}
         }
     }
-    items
+}
+
+/// 打开项目文件时，从会话文件的全部消息重建聊天面板的展示行（完整历史，不因压缩丢失）。
+/// `dividers` 是插入「已压缩」分隔线的位置（压缩点）。
+pub fn items_from_display(display: &[Message], dividers: &[usize]) -> Vec<ChatItem> {
+    let mut r = Rebuilder::default();
+    for (i, m) in display.iter().enumerate() {
+        if dividers.contains(&i) {
+            r.items.push(ChatItem::Compacted);
+        }
+        r.feed(m);
+    }
+    r.items
+}
+
+/// 从消息列表重建展示行（无压缩分隔线时的便捷入口）。
+pub fn items_from_messages(messages: &[Message]) -> Vec<ChatItem> {
+    let mut r = Rebuilder::default();
+    for m in messages {
+        r.feed(m);
+    }
+    r.items
 }
 
 impl Workspace {
@@ -218,6 +232,18 @@ impl Workspace {
                     self.chat.pop();
                 }
                 self.chat.push(ChatItem::Notice(note));
+            }
+            AgentEvent::Compacted(_) => {
+                // 压缩发生在回合开始：分隔线要插在本回合用户消息之前（其上的历史已被压缩）
+                if matches!(self.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
+                {
+                    self.chat.pop();
+                }
+                let last = self.chat.pop();
+                self.chat.push(ChatItem::Compacted);
+                if let Some(last) = last {
+                    self.chat.push(last);
+                }
             }
             AgentEvent::DocChanged(doc) => {
                 self.doc = doc;
@@ -370,22 +396,18 @@ impl Workspace {
                 .child(Icon::new(Lucide::Hourglass).xsmall())
                 .child(note.clone())
                 .into_any_element(),
-            ChatItem::Summary(text) => v_flex()
-                .gap_1()
-                .p_2()
-                .my_1()
-                .rounded(theme.radius)
-                .bg(theme.muted)
-                .text_xs()
-                .text_color(muted)
+            ChatItem::Compacted => h_flex()
+                .items_center()
+                .gap_2()
+                .py_1()
+                .child(div().flex_1().h_px().bg(theme.border))
                 .child(
-                    h_flex()
-                        .gap_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(Icon::new(Lucide::Archive).xsmall())
-                        .child("早期对话已压缩为摘要"),
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("以上早期对话已压缩为摘要"),
                 )
-                .child(div().text_color(muted).child(text.clone()))
+                .child(div().flex_1().h_px().bg(theme.border))
                 .into_any_element(),
         }).collect();
 

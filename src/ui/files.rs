@@ -211,11 +211,9 @@ impl Workspace {
                     session = session_store::load(path);
                 }
                 self.chat_messages = session.messages;
-                self.chat_summary = session.summary.clone();
-                self.chat = crate::ui::chat::items_from_messages_with_summary(
-                    &self.chat_messages,
-                    session.summary,
-                );
+                self.chat_summary = session.summary;
+                // 展示用完整历史 + 压缩分隔线，不受压缩影响
+                self.chat = crate::ui::chat::items_from_display(&session.display, &session.dividers);
                 self.file_path = Some(path.to_path_buf());
                 self.draft_dir = None;
                 self.auto_save = false;
