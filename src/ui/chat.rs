@@ -346,7 +346,7 @@ impl Workspace {
                 InputGroup::new("chat-input")
                     .w_full()
                     .focus_ring(false)
-                    .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0))),
+                    .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0)).pb(px(32.0))),
             )
             .child(
                 h_flex()
