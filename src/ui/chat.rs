@@ -351,7 +351,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_1()
-                    .child(Textarea::new(&self.chat_input).max_h(px(160.0))),
+                    .child(Textarea::new(&self.chat_input).min_h(px(64.0)).max_h(px(160.0))),
             )
             .child(if busy {
                 Button::new("chat-send-slot")
