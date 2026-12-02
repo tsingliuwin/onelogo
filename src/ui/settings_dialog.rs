@@ -221,6 +221,8 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
     let page_now = ws.settings_page;
     let theme_setting = Settings::load().theme;
     let muted = cx.theme().muted_foreground;
+    let nav_bg = cx.theme().muted;
+    let radius = cx.theme().radius_lg;
 
     let body: Vec<AnyElement> = match page_now {
         SettingsPage::General => {
@@ -348,13 +350,18 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
             h_flex()
                 .w_full()
                 .items_start()
-                // 左侧导航：白底，选中项灰底圆角；与右侧之间只有留白，没有分割线
+                // 左侧导航：浅灰底和右侧区分，不画分割线；选中项另有灰底圆角。
+                // 导航紧贴弹窗左缘，两个角跟随弹窗圆角
                 .child(
                     v_flex()
                         .w(px(NAV_W))
+                        .h_full()
                         .flex_shrink_0()
                         .p_2()
                         .gap_0p5()
+                        .bg(nav_bg)
+                        .rounded_tl(radius)
+                        .rounded_bl(radius)
                         .child(nav_item("nav-general", "通用", Lucide::Settings, page_now == SettingsPage::General, entity.clone(), SettingsPage::General))
                         .child(nav_item("nav-model", "模型", Lucide::Sparkles, page_now == SettingsPage::Model, entity.clone(), SettingsPage::Model))
                         .child(nav_item("nav-about", "关于", Lucide::Info, page_now == SettingsPage::About, entity.clone(), SettingsPage::About)),
