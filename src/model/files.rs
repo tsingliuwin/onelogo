@@ -9,8 +9,8 @@ use std::time::SystemTime;
 pub const PROJECT_EXT: &str = ".onelogo.json";
 /// 缩略图边长（像素）。
 pub const THUMB_SIZE: u32 = 96;
-/// 目录树向下扫描的最大层数。
-pub const MAX_DEPTH: usize = 3;
+/// 分组只允许一层（工作区 → 分组 → logo 文件），不再向下扫描。
+pub const MAX_DEPTH: usize = 1;
 
 #[derive(Clone, Debug)]
 pub struct FileEntry {
@@ -76,16 +76,16 @@ pub fn list(dir: &Path, thumb_size: u32) -> Vec<FileEntry> {
     out
 }
 
-/// 递归扫描 `root` 下的文件夹与项目文件（最多 [`MAX_DEPTH`] 层）。
-/// 返回 root 直接子级的节点：文件夹在前（按名称），文件在后（新→旧）。
-/// 隐藏 / 系统目录（`.` `$` 开头）与 `node_modules` / `target` 跳过；
-/// 空文件夹也会显示（可以在里面新建草稿）。
+/// 扫描工作区 `root`：根下的项目文件 + 根下一级的文件夹（**分组**，分组里只有项目文件，不再嵌套）。
+/// 返回 root 直接子级的节点：分组在前（按名称），文件在后（新→旧）。
+/// 隐藏 / 系统目录（`.` `$` 开头）与 `node_modules` / `target` 跳过；空分组也会显示。
 pub fn list_tree(root: &Path, thumb_size: u32) -> Vec<FileNode> {
     scan_dir(root, thumb_size, 0)
 }
 
 const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
 
+/// `depth` 为 0 时扫描工作区根（会进入一级分组）；为 1 时只收文件，不再深入。
 fn scan_dir(dir: &Path, thumb_size: u32, depth: usize) -> Vec<FileNode> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -165,6 +165,17 @@ pub fn draft_file_name(text: &str, dir: &Path) -> String {
     candidate
 }
 
+/// 在 `dir` 下给新建分组起一个不重复的名字：`base`、`base 2`、`base 3`…
+pub fn unique_subdir_name(dir: &Path, base: &str) -> PathBuf {
+    let mut candidate = dir.join(base);
+    let mut n = 1;
+    while candidate.exists() {
+        n += 1;
+        candidate = dir.join(format!("{base} {n}"));
+    }
+    candidate
+}
+
 /// 把文档渲染成不透明背景的方形缩略图。
 pub fn thumbnail(doc: &Document, size: u32) -> Option<RgbaImage> {
     // 没有任何填色时画辅助线，否则缩略图是一片空白
@@ -227,11 +238,11 @@ mod tests {
     }
 
     #[test]
-    fn tree_shows_all_folders_files_after_them() {
+    fn tree_shows_groups_one_level_then_files() {
         let dir = tmp_dir("tree");
         let mut doc = Document::new(Default::default());
         doc.execute(Command::AddShape(ShapeGeom::circle(Pt::new(512.0, 512.0), 300.0))).unwrap();
-        // root/sub/inner 有文件；root/empty 空文件夹也显示；root/.hidden 隐藏不显示
+        // sub 是分组；sub/inner 不再显示（分组不嵌套）；empty 空分组也显示；.hidden 不显示
         std::fs::create_dir_all(dir.join("sub/inner")).unwrap();
         std::fs::create_dir_all(dir.join("empty")).unwrap();
         std::fs::create_dir_all(dir.join(".hidden")).unwrap();
@@ -242,14 +253,24 @@ mod tests {
 
         let tree = list_tree(&dir, 32);
         let names: Vec<(&str, bool)> = tree.iter().map(|n| (n.name.as_str(), n.is_dir)).collect();
-        assert_eq!(names, vec![("empty", true), ("sub", true), ("root", false)], "folders first (incl. empty), hidden skipped, txt ignored");
-        let sub = &tree[1];
-        assert_eq!(sub.children.len(), 1);
-        assert_eq!(sub.children[0].name, "inner");
-        assert!(sub.children[0].is_dir);
-        assert_eq!(sub.children[0].children[0].name, "x");
-        assert!(sub.children[0].children[0].thumb.is_some());
-        assert!(tree[0].children.is_empty(), "空文件夹也显示");
+        assert_eq!(names, vec![("empty", true), ("sub", true), ("root", false)], "groups first (incl. empty), hidden skipped, txt ignored");
+        assert!(tree[1].children.is_empty(), "分组里的子文件夹不显示（分组不嵌套）");
+        assert!(tree[0].children.is_empty(), "空分组也显示");
+
+        // 分组里直接放的 logo 文件正常显示并带缩略图
+        crate::export::project::save(&doc, &dir.join("sub/g.onelogo.json")).unwrap();
+        let tree = list_tree(&dir, 32);
+        assert_eq!(tree[1].children.len(), 1);
+        assert_eq!(tree[1].children[0].name, "g");
+        assert!(tree[1].children[0].thumb.is_some());
+    }
+
+    #[test]
+    fn new_group_name_dedupes() {
+        let dir = tmp_dir("group");
+        assert_eq!(unique_subdir_name(&dir, "新分组"), dir.join("新分组"));
+        std::fs::create_dir_all(dir.join("新分组")).unwrap();
+        assert_eq!(unique_subdir_name(&dir, "新分组"), dir.join("新分组 2"));
     }
 
     #[test]

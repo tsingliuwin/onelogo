@@ -44,6 +44,19 @@ pub struct WsTree {
     pub items: Vec<TreeItem>,
 }
 
+/// 行内操作按钮：平时不可见，鼠标悬停所在行（该行用 `.group(group)` 标记）时才显示。
+/// 隐藏时元素不绘制也不响应点击，但保留布局位置，行宽不会跳动。
+fn hover_actions(group: SharedString, buttons: Vec<AnyElement>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(2.0))
+        .invisible()
+        .group_hover(group, |this| this.visible())
+        .children(buttons)
+}
+
 pub fn to_tree(nodes: Vec<FileNode>) -> Vec<TreeItem> {
     nodes
         .into_iter()
@@ -237,6 +250,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 在工作区根下新建一个分组（文件夹），自动命名「新分组」「新分组 2」…，建好即展开。
+    pub fn new_group(&mut self, ws_root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = files::unique_subdir_name(&ws_root, "新分组");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            window.push_notification(
+                gpui_kit::component::notification::Notification::error(format!("新建分组失败：{e}")),
+                cx,
+            );
+            return;
+        }
+        self.expanded.insert(dir);
+        self.reload_folders();
+        cx.notify();
+    }
+
     /// 用户发出第一句话：把草稿落成文件，用消息内容起名。
     /// 落成后由应用代管保存（agent 每改完一回自动写回）。
     pub fn persist_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -334,8 +362,12 @@ impl Workspace {
         // 右键菜单通过实体句柄回写工作区状态（构造器闭包是 Fn，各项在内部各自克隆）
         let entity = cx.entity();
         let menu_root = root.clone();
+        let group_root = root.clone();
+        let draft_root = root.clone();
         let row = h_flex()
             .id(SharedString::from(format!("ws:{idx}")))
+            // hover 组：行内的操作按钮只在鼠标悬停本行时显示
+            .group(SharedString::from(format!("wsrow:{idx}")))
             .items_center()
             .gap_1()
             .p_1p5()
@@ -366,6 +398,32 @@ impl Workspace {
                     })
                     .child(label),
             )
+            // 鼠标悬停行时才显示：新建分组 / 新建 logo
+            .child(hover_actions(
+                SharedString::from(format!("wsrow:{idx}")),
+                vec![
+                    Button::new(SharedString::from(format!("ng:{idx}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Lucide::FolderPlus))
+                        .tooltip("新建分组：在这个工作区下建一个文件夹")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_group(group_root.clone(), window, cx);
+                            cx.stop_propagation();
+                        }))
+                        .into_any_element(),
+                    Button::new(SharedString::from(format!("nl:{idx}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Lucide::FilePlus))
+                        .tooltip("新建 logo：在这个工作区里开一张空白画布")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_draft(draft_root.clone(), window, cx);
+                            cx.stop_propagation();
+                        }))
+                        .into_any_element(),
+                ],
+            ))
             // 右键菜单：新建工作区 / 刷新 / 删除工作区（删除只从面板移除，不动文件）
             .context_menu(move |menu, _window, _cx| {
                 let add_entity = entity.clone();
@@ -428,6 +486,7 @@ impl Workspace {
                 let draft_dir = path.clone();
                 let row = h_flex()
                     .id(SharedString::from(format!("d:{ws}:{}", path.display())))
+                    .group(SharedString::from(format!("grow:{ws}:{}", path.display())))
                     .items_center()
                     .gap_1()
                     .p_1p5()
@@ -444,7 +503,7 @@ impl Workspace {
                         }
                         cx.notify();
                     }))
-                    // 文件夹图标本身带展开/折叠两种状态，不再加折叠箭头
+                    // 分组图标本身带展开/折叠两种状态，不再加折叠箭头
                     .child(Icon::new(if expanded { Lucide::FolderOpen } else { Lucide::Folder }).xsmall().text_color(muted))
                     .child(
                         div()
@@ -454,17 +513,20 @@ impl Workspace {
                             .text_ellipsis()
                             .child(name.clone()),
                     )
-                    .child(
-                        Button::new(SharedString::from(format!("n:{ws}:{}", path.display())))
+                    // 分组不再嵌套分组：悬停只显示「新建 logo」
+                    .child(hover_actions(
+                        SharedString::from(format!("grow:{ws}:{}", path.display())),
+                        vec![Button::new(SharedString::from(format!("n:{ws}:{}", path.display())))
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(Lucide::FilePlus))
-                            .tooltip("新建 logo：在这个文件夹里开一张空白画布")
+                            .tooltip("新建 logo：在这个分组里开一张空白画布")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.new_draft(draft_dir.clone(), window, cx);
                                 cx.stop_propagation();
-                            })),
-                    );
+                            }))
+                            .into_any_element()],
+                    ));
                 if expanded {
                     v_flex()
                         .gap_1()
