@@ -2,7 +2,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::Textarea;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt};
 use futures::StreamExt;
@@ -343,13 +343,16 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.chat_clear(window, cx))),
             );
 
+        // 无分割线：输入区与消息流靠留白分隔；多行输入自动增高（上限 160px）
         let input = h_flex()
-            .items_center()
+            .items_end()
             .gap_2()
             .p_2()
-            .border_t_1()
-            .border_color(border)
-            .child(div().flex_1().child(Input::new(&self.chat_input)))
+            .child(
+                div()
+                    .flex_1()
+                    .child(Textarea::new(&self.chat_input).max_h(px(160.0))),
+            )
             .child(if busy {
                 Button::new("chat-send-slot")
                     .ghost()

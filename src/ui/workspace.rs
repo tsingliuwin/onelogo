@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{h_resizable, resizable_panel, v_flex, ActiveTheme, Theme, ThemeMode, WindowExt};
 use gpui_kit::*;
@@ -117,7 +117,7 @@ pub struct Workspace {
     pub chat: Vec<ChatItem>,
     /// 发给模型的历史消息（含系统提示词，由回合 Done 事件返回）。
     pub chat_messages: Vec<Message>,
-    pub chat_input: Entity<InputState>,
+    pub chat_input: Entity<TextareaState>,
     pub chat_scroll: ScrollHandle,
 
     pub agent_busy: bool,
@@ -151,7 +151,10 @@ impl Workspace {
             })
             .collect();
         let chat_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("描述你想要的 logo，例如：用重叠圆阵设计一个咖啡品牌的极简标志，深蓝与金色")
+            // 多行输入：回车发送（submit_on_enter），Shift+回车换行
+            TextareaState::new(window, cx)
+                .placeholder("描述你想要的 logo，例如：用重叠圆阵设计一个咖啡品牌的极简标志，深蓝与金色")
+                .submit_on_enter(true)
         });
         let sub = cx.subscribe_in(&chat_input, window, |this, _state, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { shift: false, .. } = ev {
