@@ -1,10 +1,10 @@
 //! Agent 对话面板：消息流、工具活动、输入框与发送/停止。
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, Textarea};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, WindowExt};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, FocusableExt, Icon, Sizable, WindowExt};
 use futures::StreamExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -32,6 +32,13 @@ pub enum ChatItem {
 
 /// 对话记录滚动区的元素 id（滚动句柄按它保存）。
 const CHAT_LOG_ID: &str = "chat-log";
+
+/// 空状态展示的三个示例需求，点击即填入输入框。
+const EXAMPLES: [&str; 3] = [
+    "用重叠圆阵设计咖啡品牌的极简标志",
+    "黄金圆螺线构图，蓝金配色",
+    "为科技公司设计对称几何标志",
+];
 
 /// 把 JSON 参数压成一行短文本。
 fn compact_args(args: &serde_json::Value) -> String {
@@ -210,7 +217,7 @@ impl Workspace {
     pub fn render_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = window;
         let theme = cx.theme();
-        let (muted, border, bg) = (theme.muted_foreground, theme.border, theme.background);
+        let (muted, bg) = (theme.muted_foreground, theme.background);
         let busy = self.agent_busy;
         let configured = self.cfg.is_configured();
 
@@ -274,83 +281,51 @@ impl Workspace {
                 .into_any_element(),
         }).collect();
 
-        let cfg_line = if configured {
-            None
+        let model = self.cfg.model.clone();
+        // 消息流：有对话时是滚动日志；空时居中三个示例，点击即填入输入框
+        let body = if items.is_empty() {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_3()
+                .child(div().text_xs().text_color(muted).child("点一个试试："))
+                .children(EXAMPLES.iter().enumerate().map(|(i, text)| {
+                    let text = (*text).to_string();
+                    Button::new(ElementId::NamedInteger("ex".into(), i as u64))
+                        .outline()
+                        .xsmall()
+                        .label(text.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.chat_input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                            this.chat_input.update(cx, |s, cx| s.focus(window, cx));
+                        }))
+                }))
+                .into_any_element()
         } else {
-            let path = self.cfg_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-            Some(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child(Icon::new(Lucide::TriangleAlert).xsmall())
-                    .child(format!("尚未配置模型接口：在 {path} 填写 api_key（或设置环境变量 ONELOGO_API_KEY）后重启应用。"))
-                    .child(
-                        Button::new("chat-open-cfg")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(Lucide::FolderOpen))
-                            .label("打开配置目录")
-                            .on_click(cx.listener(|_this, _, window, cx| {
-                                let dir = crate::settings::data_dir();
-                                let _ = window;
-                                cx.open_url(&dir.display().to_string());
-                            })),
-                    ),
-            )
+            v_flex()
+                .id(CHAT_LOG_ID)
+                .track_scroll(&self.chat_scroll)
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .p_3()
+                .gap_2()
+                .children(items)
+                .into_any_element()
         };
 
-        let header = h_flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(border)
-            .child(Icon::new(Lucide::Sparkles).small())
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Agent 对话"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("{} · 回答会直接画到画布上", self.cfg.model)),
-            )
-            .child(div().flex_1())
-            .when(busy, |d| {
-                d.child(
-                    Button::new("chat-stop")
-                        .danger()
-                        .xsmall()
-                        .icon(Icon::new(Lucide::Ban))
-                        .label("停止")
-                        .on_click(cx.listener(|this, _, window, cx| this.chat_stop(window, cx))),
-                )
-            })
-            .child(
-                Button::new("chat-clear")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::Eraser))
-                    .tooltip("清空对话")
-                    .on_click(cx.listener(|this, _, window, cx| this.chat_clear(window, cx))),
-            );
-
-        // 发送按钮放在输入框内右下角：InputGroup 的行尾附加物，self_end 贴底。
-        // 无分割线：输入区与消息流靠留白分隔；多行输入自动增高（上限 160px）。
+        // 输入框：模型名 + 发送/停止按钮都在框内右下；焦点不加粗边框
         let entity = cx.entity();
         let send = if busy {
             InputGroupButton::new("chat-send")
-                .icon(Icon::new(Lucide::SendHorizontal))
-                .loading(true)
-                .tooltip("生成中…")
+                .icon(Icon::new(Lucide::Square))
+                .tooltip("停止 (Esc)")
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |ws, cx| ws.chat_stop(window, cx));
+                })
         } else {
             InputGroupButton::new("chat-send")
                 .icon(Icon::new(Lucide::SendHorizontal))
@@ -359,14 +334,17 @@ impl Workspace {
                     entity.update(cx, |ws, cx| ws.chat_send(window, cx));
                 })
         };
+        let model_text = if configured { model } else { "未配置模型".to_string() };
         let input = div().p_2().child(
             InputGroup::new("chat-input")
                 .w_full()
+                .focus_ring(false)
                 .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0)))
                 .addon(
-                    InputGroupAddon::new("chat-send-addon")
+                    InputGroupAddon::new("chat-meta")
                         .align(InputGroupAddonAlignment::InlineEnd)
                         .self_end()
+                        .child(div().text_xs().text_color(muted).child(model_text))
                         .child(send),
                 ),
         );
@@ -375,27 +353,7 @@ impl Workspace {
             .size_full()
             .min_h_0()
             .bg(bg)
-            .child(header)
-            .children(cfg_line)
-            .child(
-                v_flex()
-                    .id(CHAT_LOG_ID)
-                    .track_scroll(&self.chat_scroll)
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .p_3()
-                    .gap_2()
-                    .when(items.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child("试着说：「用重叠圆阵设计一个咖啡品牌的极简 logo，深蓝与金色」"),
-                        )
-                    })
-                    .children(items),
-            )
+            .child(body)
             .child(input)
     }
 }

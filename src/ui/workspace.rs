@@ -153,7 +153,7 @@ impl Workspace {
         let chat_input = cx.new(|cx| {
             // 多行输入：回车发送（submit_on_enter），Shift+回车换行
             TextareaState::new(window, cx)
-                .placeholder("描述你想要的 logo，例如：用重叠圆阵设计一个咖啡品牌的极简标志，深蓝与金色")
+                .placeholder("描述你想要的 logo…")
                 .submit_on_enter(true)
         });
         let sub = cx.subscribe_in(&chat_input, window, |this, _state, ev: &InputEvent, window, cx| {
