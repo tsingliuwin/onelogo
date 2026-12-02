@@ -36,7 +36,7 @@ pub struct SettingsForm {
 
 const DIALOG_W: f32 = 780.0;
 const NAV_W: f32 = 176.0;
-/// 内容区固定高度：切换页面时弹窗大小不变。
+/// 弹窗内容固定总高度：切换页面时弹窗大小不变，超出部分页内滚动。
 const BODY_H: f32 = 520.0;
 
 const THEME_OPTIONS: [&str; 3] = ["浅色", "深色", "跟随系统"];
@@ -168,8 +168,8 @@ fn nav_item(
 fn page(title: &str, body: Vec<AnyElement>) -> impl IntoElement {
     v_flex()
         .flex_1()
+        .min_h_0()
         .min_w_0()
-        .h(px(BODY_H))
         .px_6()
         .pt(px(16.0))
         .pb_4()
@@ -393,10 +393,12 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
         }
     };
 
-    // 左侧导航通顶：从弹窗顶边一直到底边，右缘细线与内容区分；组间用短横线分隔
+    // 左侧导航通顶：从弹窗顶边一直到底边，仅靠背景色区分；组间用短横线分隔。
+    // 总高度固定，内容多的页面在页内滚动，弹窗不随之变高。
     h_flex()
         .w_full()
-        .items_start()
+        .h(px(BODY_H))
+        .items_stretch()
         .child(
             v_flex()
                 .w(px(NAV_W))
@@ -407,8 +409,6 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
                 .pb_3()
                 .gap_1()
                 .bg(nav_bg)
-                .border_r_1()
-                .border_color(border)
                 .rounded_tl(radius)
                 .rounded_bl(radius)
                 .child(nav_item("nav-general", "通用", Lucide::Settings, page_now == SettingsPage::General, entity.clone(), SettingsPage::General, cx))
