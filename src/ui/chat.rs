@@ -564,7 +564,11 @@ impl Workspace {
                         .bg(theme.primary.opacity(0.14))
                         .text_color(theme.foreground)
                         .text_sm()
-                        .child(text.clone()),
+                        // 用 TextView 使文字可选择/复制（每条唯一 id 防撞）
+                        .child(TextView::markdown(
+                            ElementId::NamedInteger("chat-user".into(), idx as u64),
+                            text.clone(),
+                        )),
                 )
                 .into_any_element(),
             ChatItem::Assistant { text, streaming } => v_flex()
