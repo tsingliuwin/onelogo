@@ -134,6 +134,8 @@ pub struct Workspace {
     /// 进行中的对话回合（含后台运行），按 run_id 路由事件。
     pub runs: std::collections::HashMap<u64, crate::ui::chat::ChatRun>,
     pub next_run_id: u64,
+    /// 文件行的对话状态点（绿=完成待查看/保存，红=出错），打开或保存后清除。
+    pub chat_status: std::collections::HashMap<PathBuf, crate::ui::files::ChatStatus>,
     pub chat_input: Entity<TextareaState>,
     pub chat_scroll: ScrollHandle,
 
@@ -187,6 +189,7 @@ impl Workspace {
             chat_summary: None,
             runs: std::collections::HashMap::new(),
             next_run_id: 0,
+            chat_status: std::collections::HashMap::new(),
             chat_input,
             chat_scroll: ScrollHandle::new(),
 
@@ -780,6 +783,7 @@ impl Workspace {
             Ok(()) => {
                 self.file_path = Some(path.clone());
                 self.dirty = false;
+                self.chat_status.remove(&path);
                 self.draft_dir = None; // 落盘后就是真实文件，不再是草稿
                 // 文件在某个工作区里：展开祖先并刷新；不在任何工作区：把所在文件夹加为新工作区
                 match path.parent() {

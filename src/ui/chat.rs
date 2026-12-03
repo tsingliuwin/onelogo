@@ -345,11 +345,13 @@ impl Workspace {
                 self.sync_selection();
             }
             if finished {
-                self.agent_finish(run_id, window, cx);
+                let errored = matches!(ev, AgentEvent::Error(_));
+                self.agent_finish(run_id, errored, window, cx);
             }
             self.scroll_chat_to_bottom();
         } else if finished {
-            self.finish_background_run(run_id, cx);
+            let errored = matches!(ev, AgentEvent::Error(_));
+            self.finish_background_run(run_id, errored, cx);
         }
         cx.notify();
     }
@@ -363,8 +365,14 @@ impl Workspace {
         }
     }
 
-    /// 回合结束（当前文件）：收尾撤销记录与自动保存，清理运行槽。
-    fn agent_finish(&mut self, run_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// 回合结束（当前文件）：收尾撤销记录与自动保存，清理运行槽，设置状态点。
+    fn agent_finish(
+        &mut self,
+        run_id: u64,
+        errored: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.agent_busy = false;
         self.agent_cancel = None;
         // 文档没变就不留撤销记录
@@ -376,7 +384,18 @@ impl Workspace {
                 changed = true;
             }
         }
+        // 状态点：出错=红；有修改=绿（对话结果未保存，保存时清除）
+        if let Some(path) = self.file_path.clone() {
+            if errored {
+                self.chat_status
+                    .insert(path, crate::ui::files::ChatStatus::Error);
+            } else if changed {
+                self.chat_status
+                    .insert(path, crate::ui::files::ChatStatus::Done);
+            }
+        }
         // 从草稿落成的文件由应用代管：agent 改完就写回，画布和文件始终一致
+        // （write_project 会清掉刚设的绿点——自动保存的场景不需要提示）
         if changed && self.auto_save {
             if let Some(path) = self.file_path.clone() {
                 self.write_project(&path, window, cx);
@@ -385,8 +404,9 @@ impl Workspace {
         self.runs.remove(&run_id);
     }
 
-    /// 后台回合结束：文档有变化就写回文件（会话已由回合线程追加），刷新文件列表。
-    fn finish_background_run(&mut self, run_id: u64, cx: &mut Context<Self>) {
+    /// 后台回合结束：文档有变化就写回文件（会话已由回合线程追加），刷新文件列表，
+    /// 标绿点提示「有结果没看」。
+    fn finish_background_run(&mut self, run_id: u64, errored: bool, cx: &mut Context<Self>) {
         let Some(run) = self.runs.remove(&run_id) else {
             return;
         };
@@ -394,8 +414,18 @@ impl Workspace {
         if changed {
             if let Some(path) = &run.path {
                 let _ = crate::export::project::save(&run.doc, path);
-                self.reload_folders();
             }
+        }
+        if let Some(path) = &run.path {
+            let st = if errored {
+                crate::ui::files::ChatStatus::Error
+            } else {
+                crate::ui::files::ChatStatus::Done
+            };
+            self.chat_status.insert(path.clone(), st);
+        }
+        if changed {
+            self.reload_folders();
         }
         let _ = cx;
     }

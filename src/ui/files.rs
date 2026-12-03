@@ -99,6 +99,15 @@ pub fn to_tree(nodes: Vec<FileNode>) -> Vec<TreeItem> {
         .collect()
 }
 
+/// 文件行缩略图左上角的状态点：对话完成（绿，未保存/未查看）或出错（红）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChatStatus {
+    /// 对话回合完成：后台完成未查看，或完成后的修改还没保存。
+    Done,
+    /// 对话回合以错误结束。
+    Error,
+}
+
 /// 跨会话保留的界面状态（存放在 `~/.onelogo/settings.json`，与模型接口同一个文件）。
 #[derive(Clone, Debug)]
 pub struct AppState {
@@ -238,6 +247,8 @@ impl Workspace {
                 self.needs_fit = true;
                 // 该文件的对话还在进行：接管实时进度（文档取槽里的最新值而非磁盘）
                 self.take_over_active_run(path);
+                // 打开即查看：清掉状态点
+                self.chat_status.remove(path);
                 match path.parent() {
                     Some(dir) if self.in_workspace(dir) => {
                         self.expand_to(path);
@@ -444,6 +455,9 @@ impl Workspace {
     /// 会话文件跟着改名，历史得以延续。
     fn after_path_moved(&mut self, old: &Path, new: &Path) {
         session_store::rename_doc(old, new);
+        if let Some(st) = self.chat_status.remove(old) {
+            self.chat_status.insert(new.to_path_buf(), st);
+        }
         let remap = |p: &Path| match p.strip_prefix(old) {
             Ok(rest) => new.join(rest),
             Err(_) => p.to_path_buf(),
@@ -489,6 +503,7 @@ impl Workspace {
                 session_store::remove(path);
                 // 该文件进行中的对话一并取消丢弃（事件不再写回已删除的文件）
                 self.drop_runs_for(path);
+                self.chat_status.remove(path);
                 // 正在编辑的就是它：画布保留，变成未保存状态
                 if self.file_path.as_ref() == Some(&path.to_path_buf()) {
                     self.file_path = None;
@@ -537,6 +552,7 @@ impl Workspace {
                     if !node.is_dir {
                         session_store::remove(&node.path);
                         self.drop_runs_for(&node.path);
+                        self.chat_status.remove(&node.path);
                     }
                 }
                 let inside = |p: &Path| p.starts_with(path);
@@ -807,8 +823,8 @@ impl Workspace {
 
     fn render_node(&self, ws: usize, node: &TreeItem, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted, list_hover, list_active, primary) =
-            (theme.border, theme.muted_foreground, theme.list_hover, theme.list_active, theme.primary);
+        let (border, muted, list_hover, list_active) =
+            (theme.border, theme.muted_foreground, theme.list_hover, theme.list_active);
         let indent = px(8.0);
         match node {
             TreeItem::Folder { path, name, children } => {
@@ -912,6 +928,18 @@ impl Workspace {
                 let has_thumb = thumb.is_some();
                 let path = f.path.clone();
                 let dirty = self.dirty;
+                // 缩略图左上角的状态点：红=对话出错，绿=对话完成（结果未保存/未查看），
+                // 蓝=手动编辑未保存。不占布局空间（绝对定位叠在缩略图上）
+                let status_dot: Option<gpui::Hsla> = self
+                    .chat_status
+                    .get(&f.path)
+                    .map(|st| match st {
+                        ChatStatus::Done => cx.theme().success,
+                        ChatStatus::Error => cx.theme().danger,
+                    })
+                    .or_else(|| {
+                        (is_current && dirty && !renaming).then(|| cx.theme().primary)
+                    });
                 let entity = cx.entity();
                 let menu_path = path.clone();
                 h_flex()
@@ -932,6 +960,7 @@ impl Workspace {
                         div()
                             .size(px(44.0))
                             .flex_shrink_0()
+                            .relative()
                             .rounded(px(4.0))
                             .border_1()
                             .border_color(border)
@@ -945,6 +974,19 @@ impl Workspace {
                             })
                             .when(!has_thumb, |d| {
                                 d.child(Icon::new(Lucide::File).small().text_color(muted))
+                            })
+                            .when_some(status_dot, |d, c| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(2.0))
+                                        .left(px(2.0))
+                                        .size(px(8.0))
+                                        .rounded_full()
+                                        .bg(c)
+                                        .border_1()
+                                        .border_color(cx.theme().background),
+                                )
                             }),
                     )
                     .child(
@@ -956,10 +998,7 @@ impl Workspace {
                                 h_flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(self.name_or_rename(&f.path, &f.name, false, cx))
-                                    .when(is_current && dirty && !renaming, |d| {
-                                        d.child(div().size(px(6.0)).rounded_full().bg(primary))
-                                    }),
+                                    .child(self.name_or_rename(&f.path, &f.name, false, cx)),
                             )
                             .child(div().text_xs().text_color(muted).child(modified)),
                     )
