@@ -88,8 +88,12 @@ pub struct Workspace {
     drag: Option<Drag>,
     pub canvas_bounds: Option<Bounds<Pixels>>,
     pub needs_fit: bool,
-    /// 「100%」的基准：把画板完整放进无遮挡视口所需的缩放。显示比例 = view.scale / fit_scale。
+    /// 「100%」基准：画板边界恰好放进视口（不含悬浮层边距）的缩放。显示比例 = view.scale / base_scale。
+    pub base_scale: f64,
+    /// 「适配」缩放：再为悬浮层留边距后的缩放（比例上略小于 100%）。
     pub fit_scale: f64,
+    /// 上次适配是「100%」（不含边距）还是「适配」（含悬浮层边距）；布局变化时按同一种重算。
+    pub fit_plain: bool,
     pub space_held: bool,
     pub polygon_sides: u32,
     pub file_path: Option<PathBuf>,
@@ -198,7 +202,9 @@ impl Workspace {
             drag: None,
             canvas_bounds: None,
             needs_fit: true,
+            base_scale: 1.0,
             fit_scale: 1.0,
+            fit_plain: false,
             space_held: false,
             polygon_sides: 6,
             file_path: None,
@@ -358,15 +364,23 @@ impl Workspace {
         // 适配态重新适配；用户手动缩放/平移过则把画板拉回可视区
         let layout_changed = self.canvas_bounds != Some(bounds);
         self.canvas_bounds = Some(bounds);
-        // 「100%」基准随视口尺寸与悬浮层状态刷新
+        // 两档基准随视口尺寸与悬浮层状态刷新：
+        // 100% 基准（画板恰好放进视口）与适配基准（再留悬浮层边距）
+        self.base_scale = crate::ui::view_transform::fit_scale(
+            self.doc.bounds(),
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+        )
+        .unwrap_or(1.0);
         self.fit_scale = self.compute_fit_scale(bounds);
         if self.needs_fit {
             self.needs_fit = false;
-            self.apply_fit(bounds);
+            self.apply_fit(bounds, self.fit_plain);
             cx.notify();
         } else if layout_changed {
             if self.view.fitted {
-                self.apply_fit(bounds);
+                // 按上次同一种适配档位重算（100% 或 适配）
+                self.apply_fit(bounds, self.fit_plain);
             } else {
                 let (l, t, _, _) = self.fit_margins();
                 self.view.clamp_to(
@@ -399,8 +413,14 @@ impl Workspace {
         .unwrap_or(1.0)
     }
 
-    fn apply_fit(&mut self, bounds: Bounds<Pixels>) {
-        let (l, t, r, b) = self.fit_margins();
+    /// `plain = true`：100% 档——画板恰好放进视口，边界不超出窗口（可以延伸到悬浮层下面）；
+    /// `plain = false`：适配档——为悬浮层留边距，画板完全不被遮挡。
+    fn apply_fit(&mut self, bounds: Bounds<Pixels>, plain: bool) {
+        let (l, t, r, b) = if plain {
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
+            self.fit_margins()
+        };
         self.view.fit_with_margins(
             self.doc.bounds(),
             f32::from(bounds.size.width),
@@ -410,13 +430,13 @@ impl Workspace {
             r,
             b,
         );
-        self.fit_scale = self.view.scale;
+        self.fit_plain = plain;
     }
 
-    /// 比例数字点击：回到「100%」= 完整可见的适配视图。
+    /// 比例数字点击：回到「100%」——画板边界恰好不超出视口。
     pub(crate) fn reset_view(&mut self, cx: &mut Context<Self>) {
         if let Some(b) = self.canvas_bounds {
-            self.apply_fit(b);
+            self.apply_fit(b, true);
         }
         cx.notify();
     }
@@ -610,7 +630,8 @@ impl Workspace {
 
     pub(crate) fn fit_view(&mut self, _: &FitView, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = self.canvas_bounds {
-            self.apply_fit(b);
+            // 适配档：为悬浮层留边距，完全不被遮挡
+            self.apply_fit(b, false);
         }
         cx.notify();
     }

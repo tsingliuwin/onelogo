@@ -183,8 +183,8 @@ impl Workspace {
     pub fn render_zoom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, popover) = (theme.border, theme.popover);
-        // 比例相对「完整可见」基准：100% = 画板恰好完整放进无遮挡视口
-        let ratio = format!("{:.0}%", self.view.scale / self.fit_scale.max(1e-9) * 100.0);
+        // 比例相对「100%」基准：100% = 画板边界恰好不超出视口；适配档会略低于 100%
+        let ratio = format!("{:.0}%", self.view.scale / self.base_scale.max(1e-9) * 100.0);
         div()
             .absolute()
             .bottom(px(12.0))
@@ -227,7 +227,7 @@ impl Workspace {
                             .small()
                             .min_w(px(48.0))
                             .label(ratio)
-                            .tooltip("点击回到 100%（完整可见）")
+                            .tooltip("点击回到 100%（画板不超出视口）")
                             .on_click(cx.listener(|this, _, _, cx| this.reset_view(cx))),
                     )
                     .child(
@@ -242,7 +242,7 @@ impl Workspace {
                         Button::new("zoom-fit")
                             .ghost()
                             .icon(Icon::new(Lucide::Maximize))
-                            .tooltip("适配画板 (Ctrl+0)")
+                            .tooltip("适配画板：避开悬浮工具栏/属性面板/对话等 (Ctrl+0)")
                             .on_click(cx.listener(|this, _, window, cx| this.fit_view(&FitView, window, cx))),
                     ),
             )
