@@ -517,6 +517,7 @@ impl Workspace {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_drag_cursor();
         let p = self.doc_pos(ev.position);
         self.mouse_doc = p;
         let Some(p) = p else { return };
@@ -561,6 +562,7 @@ impl Workspace {
                 }
             }
         }
+        self.apply_drag_cursor();
         cx.notify();
     }
 
@@ -979,13 +981,15 @@ impl Workspace {
             accent: Rgba { r: 0.96, g: 0.62, b: 0.04, a: 1.0 },
             border: theme.border,
         };
-        // 画板外是背景：悬停张开手（可拖动），拖动中/空格/平移工具闭合手
+        // 画板外是背景：悬停手型（可拖动）；拖动平移/移动用 Win32 四向移动光标（见 apply_drag_cursor，
+        // GPUI 的 Windows 后端未实现手型、拖动中系统也不重设光标）；绘制拖动保持十字线
         let off_board = self.mouse_doc.is_some_and(|p| !self.doc.bounds().contains(p));
-        let cursor = match (self.drag.is_some(), self.tool, self.hover_shape, off_board) {
-            (true, _, _, _) => CursorStyle::ClosedHand,
-            (false, Tool::Pan, _, _) | (false, _, _, true) => CursorStyle::OpenHand,
-            (false, Tool::Select, Some(_), _) => CursorStyle::PointingHand,
-            (false, Tool::Select, None, _) => CursorStyle::Arrow,
+        let cursor = match (&self.drag, self.tool, self.hover_shape, off_board) {
+            (Some(Drag::Draw { .. }), _, _, _) => CursorStyle::Crosshair,
+            (Some(_), _, _, _) => CursorStyle::ClosedHand,
+            (None, Tool::Pan, _, _) | (None, _, _, true) => CursorStyle::PointingHand,
+            (None, Tool::Select, Some(_), _) => CursorStyle::PointingHand,
+            (None, Tool::Select, None, _) => CursorStyle::Arrow,
             _ => CursorStyle::Crosshair,
         };
         let prepaint_entity = entity.clone();
@@ -1044,5 +1048,47 @@ impl Workspace {
             .child(self.render_zoom_bar(cx))
             // 简易对话模式：底部悬浮胶囊输入 + 上方一行流式输出
             .when(self.chat_simple, |d| d.child(self.render_simple_chat(cx)))
+    }
+}
+
+/// 拖动平移 / 移动图形时直接设四向移动光标（IDC_SIZEALL）。
+/// GPUI 的 Windows 后端未实现 OpenHand/ClosedHand（都退化为箭头），且按住鼠标拖动时
+/// 系统不再发 WM_SETCURSOR、后端也只在光标「有无」切换时才调 SetCursor——
+/// 所以拖动期间光标不会更新，只能自己设。绘制拖动仍走 GPUI 的十字线。
+impl Workspace {
+    #[cfg(windows)]
+    fn apply_drag_cursor(&self) {
+        if matches!(
+            self.drag,
+            Some(Drag::Pan { .. }) | Some(Drag::MoveShape { .. })
+        ) {
+            win32_cursor::set_move_cursor();
+        }
+    }
+    #[cfg(not(windows))]
+    fn apply_drag_cursor(&self) {}
+}
+
+#[cfg(windows)]
+mod win32_cursor {
+    const IDC_SIZEALL: usize = 32646;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetCursor(hcursor: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+        fn LoadCursorW(
+            hinstance: *mut core::ffi::c_void,
+            lpcursorname: *const u16,
+        ) -> *mut core::ffi::c_void;
+    }
+
+    pub fn set_move_cursor() {
+        // MAKEINTRESOURCEW：把资源 ID 当指针传
+        let name = IDC_SIZEALL as *const u16;
+        unsafe {
+            let h = LoadCursorW(core::ptr::null_mut(), name);
+            if !h.is_null() {
+                SetCursor(h);
+            }
+        }
     }
 }
