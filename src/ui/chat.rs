@@ -404,9 +404,10 @@ impl Workspace {
                     .insert(path, crate::ui::files::ChatStatus::Done);
             }
         }
-        // 从草稿落成的文件由应用代管：agent 改完就写回，画布和文件始终一致
+        // agent 改完就写回（无论文件是草稿聊出来的还是从磁盘打开的），
+        // 画布、文件与会话三者始终一致；手动编辑仍由用户自己保存
         // （write_project 会清掉刚设的绿点——自动保存的场景不需要提示）
-        if changed && self.auto_save {
+        if changed {
             if let Some(path) = self.file_path.clone() {
                 self.write_project(&path, window, cx);
             }
