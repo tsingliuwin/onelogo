@@ -827,11 +827,12 @@ impl Workspace {
                         d.child(
                             div()
                                 .max_w(px(560.0))
-                                .px_3()
-                                .py(px(3.0))
-                                .rounded(px(8.0))
+                                .px_2()
+                                .py(px(1.0))
+                                .rounded(px(6.0))
                                 .bg(popover.opacity(0.9))
                                 .text_xs()
+                                .line_height(px(14.0))
                                 .text_color(if is_err { danger } else { muted })
                                 .truncate()
                                 .child(text),
