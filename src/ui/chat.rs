@@ -611,8 +611,9 @@ impl Workspace {
                 .gap_1()
                 .text_xs()
                 .text_color(theme.danger)
-                .child(Icon::new(Lucide::CircleX).xsmall())
-                .child(e.clone())
+                .child(Icon::new(Lucide::CircleX).xsmall().flex_shrink_0())
+                // 文字占剩余宽度并换行，不超出面板
+                .child(div().min_w_0().flex_1().child(e.clone()))
                 .into_any_element(),
             ChatItem::Notice(note) => h_flex()
                 .items_start()

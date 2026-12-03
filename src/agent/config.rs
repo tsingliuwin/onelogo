@@ -21,7 +21,7 @@ impl Default for LlmConfig {
             base_url: "https://open.bigmodel.cn/api/paas/v4".to_string(),
             model: "glm-5.3".to_string(),
             api_key: String::new(),
-            max_tool_rounds: 16,
+            max_tool_rounds: 200,
             temperature: 0.6,
         }
     }

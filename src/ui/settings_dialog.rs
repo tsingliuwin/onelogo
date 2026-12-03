@@ -245,7 +245,7 @@ impl Workspace {
             base_url: text(&form.base_url).trim_end_matches('/').to_string(),
             model: text(&form.model),
             api_key: text(&form.api_key),
-            max_tool_rounds: text(&form.max_rounds).parse().unwrap_or(16),
+            max_tool_rounds: text(&form.max_rounds).parse().unwrap_or(200),
             temperature: text(&form.temperature).parse().unwrap_or(0.6),
         };
         cfg.temperature = cfg.temperature.clamp(0.0, 2.0);
