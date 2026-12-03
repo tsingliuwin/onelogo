@@ -35,7 +35,10 @@ pub enum AgentEvent {
     DocChanged(Document),
     /// 进度提示（如限流重试），聊天面板显示为一行灰字。
     Notice(String),
-    /// 早期对话已压缩为摘要：上下文从摘要重新开始，展示不变，插一条分隔线。
+    /// 上下文压缩进行中（回合开始时触发，压缩完由 [`Self::Compacted`] 收尾）。
+    Compacting,
+    /// 早期对话已压缩：上下文从摘要（或截断后的近期消息）重新开始，
+    /// 展示不变，插一条分隔线。
     Compacted(usize),
     /// 回合结束，返回完整消息列表（含系统提示词），供下一轮作为历史；
     /// summary 为压缩后的早期对话摘要。
@@ -254,12 +257,9 @@ fn compact(
     if let Some(s) = summary.as_deref() {
         msgs.push(Message::user(&format!("（先前已有摘要，请合并）{s}")));
     }
+    // 用户视角只有两个状态：正在压缩 → 已压缩（分隔线）。摘要成败的细节不展示。
+    send(AgentEvent::Compacting);
     let summarized = request(cfg, &msgs, &Value::Null)
-        .map_err(|e| {
-            // 摘要失败要给出原因，让人知道是限流还是请求太大
-            send(AgentEvent::Notice(format!("对话压缩失败：{e}")));
-            e
-        })
         .ok()
         .map(collect_text)
         .filter(|t| !t.trim().is_empty());
@@ -273,10 +273,9 @@ fn compact(
             send(AgentEvent::Compacted(split));
         }
         None => {
+            // 摘要失败退回截断：对用户同样是一条分隔线（完整历史仍在会话文件里）
             *history = recent.to_vec();
-            send(AgentEvent::Notice(format!(
-                "上下文过长，改用截断：只把最近 {keep} 条发给模型（{split} 条早期消息不再进上下文，完整历史仍在会话文件里）"
-            )));
+            send(AgentEvent::Compacted(split));
         }
     }
 }

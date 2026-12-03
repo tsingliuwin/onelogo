@@ -136,6 +136,8 @@ pub struct Workspace {
     pub next_run_id: u64,
     /// 文件行的对话状态点（绿=完成待查看/保存，红=出错），打开或保存后清除。
     pub chat_status: std::collections::HashMap<PathBuf, crate::ui::files::ChatStatus>,
+    /// 上下文压缩进行中（当前文件）：显示「正在压缩」，完成后由分隔线收尾。
+    pub compressing: bool,
     pub chat_input: Entity<TextareaState>,
     pub chat_scroll: ScrollHandle,
 
@@ -190,6 +192,7 @@ impl Workspace {
             runs: std::collections::HashMap::new(),
             next_run_id: 0,
             chat_status: std::collections::HashMap::new(),
+            compressing: false,
             chat_input,
             chat_scroll: ScrollHandle::new(),
 

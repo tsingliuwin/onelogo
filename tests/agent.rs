@@ -404,16 +404,13 @@ fn compaction_failure_falls_back_to_truncation() {
     while let Ok(Some(ev)) = rx.try_next() {
         events.push(ev);
     }
+    // 用户视角：正在压缩 → 分隔线（不再有冗长文案，摘要失败同样只给分隔线）
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Compacting)));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Compacted(_))));
     assert!(
-        events
+        !events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("改用截断")))
-    );
-    // 压缩失败原因也会提示
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("对话压缩失败：网络错误")))
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("截断")))
     );
     let done = events
         .iter()

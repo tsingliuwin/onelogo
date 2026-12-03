@@ -51,6 +51,8 @@ pub struct ChatRun {
     pub chat_summary: Option<String>,
     pub agent_before: Option<crate::model::Document>,
     pub busy: bool,
+    /// 上下文压缩进行中（显示「正在压缩」，压缩完由 Compacted 分隔线收尾）。
+    pub compressing: bool,
 }
 
 /// 对话记录滚动区的元素 id（滚动句柄按它保存）。
@@ -97,6 +99,9 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
                 *sum = summary.clone();
             }
         }
+        AgentEvent::Compacting => {
+            run.compressing = true;
+        }
         AgentEvent::Notice(note) => {
             if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
             {
@@ -105,6 +110,7 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
             run.chat.push(ChatItem::Notice(note.clone()));
         }
         AgentEvent::Compacted(_) => {
+            run.compressing = false;
             if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
             {
                 run.chat.pop();
@@ -123,6 +129,7 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
             run.chat_messages = messages.iter().filter(|m| m.role != "system").cloned().collect();
             run.chat_summary = summary.clone();
             run.busy = false;
+            run.compressing = false;
         }
         AgentEvent::Error(e) => {
             finish_streaming_items(&mut run.chat);
@@ -276,6 +283,7 @@ impl Workspace {
                 chat_summary: self.chat_summary.clone(),
                 agent_before: self.agent_before.clone(),
                 busy: true,
+                compressing: false,
             },
         );
         let rx = session::spawn_turn(
@@ -337,6 +345,7 @@ impl Workspace {
                 self.doc = run.doc.clone();
                 self.agent_busy = run.busy;
                 self.agent_cancel = if run.busy { Some(run.cancel.clone()) } else { None };
+                self.compressing = run.compressing;
             }
             if matches!(ev, AgentEvent::DocChanged(_)) {
                 self.dirty = true;
@@ -375,6 +384,7 @@ impl Workspace {
     ) {
         self.agent_busy = false;
         self.agent_cancel = None;
+        self.compressing = false;
         // 文档没变就不留撤销记录
         let mut changed = false;
         if let Some(before) = self.agent_before.take() {
@@ -454,6 +464,7 @@ impl Workspace {
         self.agent_busy = false;
         self.agent_cancel = None;
         self.agent_before = None;
+        self.compressing = false;
     }
 
     /// 打开文件时若该文件的对话还在进行：接管实时状态（文档取槽里的最新值，
@@ -474,6 +485,7 @@ impl Workspace {
         self.agent_busy = true;
         self.agent_cancel = Some(run.cancel.clone());
         self.agent_before = run.agent_before.clone();
+        self.compressing = run.compressing;
         // 恢复回合的撤销记录（切走时弹掉了）
         if let Some(before) = &run.agent_before {
             self.history.record(before.clone());
@@ -611,7 +623,7 @@ impl Workspace {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child("以上早期对话已压缩为摘要"),
+                        .child("以上早期对话已压缩"),
                 )
                 .child(div().flex_1().h_px().bg(theme.border))
                 .into_any_element(),
@@ -650,6 +662,18 @@ impl Workspace {
                 .p_3()
                 .gap_2()
                 .children(items)
+                // 压缩进行中的瞬时行：压缩完成由分隔线收尾，这里不留痕迹
+                .when(self.compressing, |d| {
+                    d.child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(Icon::new(Lucide::LoaderCircle).xsmall())
+                            .child("上下文正在压缩…"),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -727,6 +751,7 @@ impl Workspace {
                 Some((format!("正在执行 {name}…"), false))
             }
             Some(ChatItem::Error(e)) => Some((e.clone(), true)),
+            _ if self.compressing => Some(("上下文正在压缩…".to_string(), false)),
             _ if busy => Some(("正在思考…".to_string(), false)),
             _ => None,
         };
