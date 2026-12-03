@@ -559,8 +559,9 @@ impl Workspace {
                         .px_3()
                         .py_1()
                         .rounded(px(10.0))
-                        .bg(theme.primary)
-                        .text_color(theme.primary_foreground)
+                        // 主色降到 14% 透明度的浅色底，文字用常规前景色——比纯主色柔和
+                        .bg(theme.primary.opacity(0.14))
+                        .text_color(theme.foreground)
                         .text_sm()
                         .child(text.clone()),
                 )
