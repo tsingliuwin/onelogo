@@ -6,3 +6,5 @@
 
 # 本地临时文件
 *.log
+minisign.key
+minisign.pub
