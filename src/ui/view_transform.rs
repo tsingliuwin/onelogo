@@ -95,35 +95,32 @@ impl CanvasView {
         self.fitted = false;
     }
 
-/// 视口变化或缩放后保持画板可见（与 [`Self::fit`] 同一套边距约定）：
-/// - 画板在某个方向放得下：中心跑出视口才拉回居中，部分可见时尊重用户的平移；
-/// - 放不下（如 100% 时画板高过视口）：顶/左对齐留边距（顶部避开悬浮工具栏），
-///   溢出向下/向右，可以平移查看；用户已平移到画板中下部（顶部在视口内）则不动。
-pub fn clamp_to(&mut self, doc: Rect, vw: f32, vh: f32, margin: f32, top_margin: f32) {
-    let avail_w = vw - 2.0 * margin;
-    let avail_h = vh - margin - top_margin;
-    if avail_w <= 0.0 || avail_h <= 0.0 {
-        return;
-    }
+/// 视口变化或缩放后保持画板可见：
+/// - 画板在某个方向放得下：中心完全跑出视口才拉回居中；
+/// - 放不下（如 100% 时画板高过视口）：**画板完全看不见**才拉回（底部在视口上方
+///   或顶部在视口下方），只要有一部分可见就尊重缩放锚点/用户的平移，不夹取。
+///   之前的条件「顶/左对齐到边距」会在缩放时把画板钉在左上角，破坏鼠标锚点。
+pub fn clamp_to(&mut self, doc: Rect, vw: f32, vh: f32, _margin: f32, _top_margin: f32) {
     let (x0, y0) = self.to_screen(Pt::new(doc.x0, doc.y0));
     let (x1, y1) = self.to_screen(Pt::new(doc.x1, doc.y1));
-    // 水平
-    if (x1 - x0).abs() <= avail_w {
+    // 水平：放得下 → 中心完全出视口才居中；放不下 → 完全看不见才拉回
+    if (x1 - x0).abs() <= vw {
         let c = (x0 + x1) / 2.0;
-        if !(0.0..=vw).contains(&c) {
+        if c < 0.0 || c > vw {
             self.ox += (vw / 2.0 - c) as f64;
         }
-    } else if !(margin..=vw).contains(&x0) {
-        self.ox += (margin - x0) as f64;
+    } else if x1 < 0.0 || x0 > vw {
+        // 画板完全在视口外：左对齐到 0（可见一部分即可）
+        self.ox -= x0 as f64;
     }
     // 垂直
-    if (y1 - y0).abs() <= avail_h {
+    if (y1 - y0).abs() <= vh {
         let c = (y0 + y1) / 2.0;
-        if !(0.0..=vh).contains(&c) {
-            self.oy += (top_margin + avail_h / 2.0 - c) as f64;
+        if c < 0.0 || c > vh {
+            self.oy += (vh / 2.0 - c) as f64;
         }
-    } else if !(top_margin..=vh).contains(&y0) {
-        self.oy += (top_margin - y0) as f64;
+    } else if y1 < 0.0 || y0 > vh {
+        self.oy -= y0 as f64;
     }
 }
 
@@ -182,21 +179,26 @@ mod tests {
     fn layout_change_keeps_board_visible() {
         let doc = Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0);
 
-        // 100%（画板既宽也高都放不下）：顶对齐 + 左对齐，溢出向下/向右
+        // 100%（画板比视口大）但画板可见（中心在视口内）→ 缩放锚点保留，不夹取
         let mut v = CanvasView::new();
         v.fit(doc, 800.0, 600.0, 20.0, 20.0);
         v.zoom_at(1.0 / v.scale, 400.0, 300.0);
         assert!(!v.fitted, "缩放后脱离适配态");
-        v.clamp_to(doc, 800.0, 600.0, 20.0, 20.0);
-        let (x0, y0) = v.to_screen(Pt::new(0.0, 0.0));
-        assert!((x0 - 20.0).abs() < 1e-6, "放不下时左对齐边距");
-        assert!((y0 - 20.0).abs() < 1e-6, "放不下时顶对齐（避开顶部悬浮工具栏）");
-
-        // 已向下平移（画板顶部在 top_margin..vh 内）→ 不动，尊重平移
-        v.pan(0.0, 300.0);
         let before = (v.ox, v.oy);
         v.clamp_to(doc, 800.0, 600.0, 20.0, 20.0);
-        assert_eq!((v.ox, v.oy), before);
+        assert_eq!((v.ox, v.oy), before, "画板可见时缩放锚点不被破坏");
+
+        // 画板完全推出视口（右移到看不见）→ 拉回（放得下时居中）
+        let mut v1b = CanvasView::new();
+        v1b.fit(doc, 800.0, 600.0, 20.0, 20.0);
+        v1b.pan(3000.0, 0.0);
+        v1b.clamp_to(doc, 800.0, 600.0, 20.0, 20.0);
+        // 画板屏幕宽 560（放得下 800 宽视口）→ 水平居中：中心回到 400
+        let (cx, _) = v1b.to_screen(doc.center());
+        assert!((cx - 400.0).abs() < 1e-3, "完全不可见时拉回居中, got cx={cx}");
+        // 垂直方向没跑出 → 不动
+        let (_, y0) = v1b.to_screen(Pt::new(0.0, 0.0));
+        assert!(y0 > -600.0, "画板可见部分在视口内");
 
         // 放得下：中心跑出视口才拉回居中
         let mut v2 = CanvasView::new();
