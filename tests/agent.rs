@@ -419,3 +419,52 @@ fn compaction_failure_falls_back_to_truncation() {
         .expect("done");
     assert!(done.is_none(), "摘要失败时 summary 保持 None");
 }
+
+#[test]
+fn turn_persists_session_at_done() {
+    use std::path::PathBuf;
+    let dir = std::env::temp_dir().join("onelogo-persist-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_path: PathBuf = dir.join("p.jsonl-logo.onelogo.json");
+    onelogo::agent::session_store::remove(&doc_path);
+    let script = vec![
+        vec![LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
+            text: "完成".into(),
+            tool_calls: vec![],
+        })],
+    ];
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let cancel = AtomicBool::new(false);
+    let doc = Document::new(Default::default());
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput {
+                user_message: "画一个圆".into(),
+                doc_path: Some(doc_path),
+                ..Default::default()
+            },
+            doc,
+            &tx,
+            &scripted(script),
+            &cancel,
+        )
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(Some(ev)) = rx.try_next() {
+        events.push(ev);
+    }
+    let done = events.iter().any(|e| matches!(e, AgentEvent::Done { .. }));
+    let session = onelogo::agent::session_store::load(&dir.join("p.jsonl-logo.onelogo.json"));
+    nodeRepl_unused();
+    assert!(done, "turn should complete");
+    assert!(
+        !session.messages.is_empty(),
+        "session should be persisted, got: {:?}",
+        session.messages.len()
+    );
+    onelogo::agent::session_store::remove(&dir.join("p.jsonl-logo.onelogo.json"));
+}
+fn nodeRepl_unused() {}

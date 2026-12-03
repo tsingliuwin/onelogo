@@ -35,6 +35,24 @@ pub enum ChatItem {
     Compacted,
 }
 
+/// 一次对话回合的运行状态，按文件路径归属。支持多对话并行：
+/// 切到别的 logo 时状态留在后台继续接收事件（run_id 路由），回合结束自动写回文件；
+/// 切回来时接管实时进度。
+#[derive(Clone)]
+pub struct ChatRun {
+    pub id: u64,
+    /// 对话归属的 logo 文件；未落盘的草稿画布为 None（不落盘、不后台保存）。
+    pub path: Option<std::path::PathBuf>,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 回合线程修改中的最新文档（DocChanged 事件同步）。
+    pub doc: crate::model::Document,
+    pub chat: Vec<ChatItem>,
+    pub chat_messages: Vec<Message>,
+    pub chat_summary: Option<String>,
+    pub agent_before: Option<crate::model::Document>,
+    pub busy: bool,
+}
+
 /// 对话记录滚动区的元素 id（滚动句柄按它保存）。
 const CHAT_LOG_ID: &str = "chat-log";
 
@@ -46,6 +64,84 @@ const EXAMPLES: [&str; 3] = [
 ];
 
 /// 把 JSON 参数压成一行短文本。
+/// 把一条回合事件应用到运行槽（后台副本）。与当前视图的行为一致：
+/// 文字流式、工具行配对、通知/压缩分隔线、文档快照、回合结束落历史。
+fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
+    match ev {
+        AgentEvent::TextDelta(s) => {
+            let streaming_last =
+                matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, .. }));
+            if !streaming_last {
+                run.chat.push(ChatItem::Assistant {
+                    text: String::new(),
+                    streaming: true,
+                });
+            }
+            if let Some(ChatItem::Assistant { text, streaming }) = run.chat.last_mut() {
+                *streaming = true;
+                text.push_str(s);
+            }
+        }
+        AgentEvent::ToolStart { name, args } => {
+            finish_streaming_items(&mut run.chat);
+            run.chat.push(ChatItem::Tool {
+                name: name.clone(),
+                args: compact_args(args),
+                ok: None,
+                summary: String::new(),
+            });
+        }
+        AgentEvent::ToolEnd { ok, summary } => {
+            if let Some(ChatItem::Tool { ok: slot, summary: sum, .. }) = run.chat.last_mut() {
+                *slot = Some(*ok);
+                *sum = summary.clone();
+            }
+        }
+        AgentEvent::Notice(note) => {
+            if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
+            {
+                run.chat.pop();
+            }
+            run.chat.push(ChatItem::Notice(note.clone()));
+        }
+        AgentEvent::Compacted(_) => {
+            if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
+            {
+                run.chat.pop();
+            }
+            let last = run.chat.pop();
+            run.chat.push(ChatItem::Compacted);
+            if let Some(last) = last {
+                run.chat.push(last);
+            }
+        }
+        AgentEvent::DocChanged(doc) => {
+            run.doc = doc.clone();
+        }
+        AgentEvent::Done { messages, summary, .. } => {
+            finish_streaming_items(&mut run.chat);
+            run.chat_messages = messages.iter().filter(|m| m.role != "system").cloned().collect();
+            run.chat_summary = summary.clone();
+            run.busy = false;
+        }
+        AgentEvent::Error(e) => {
+            finish_streaming_items(&mut run.chat);
+            run.chat.push(ChatItem::Error(e.clone()));
+            run.busy = false;
+        }
+    }
+}
+
+/// 结束末尾的流式助手气泡：空文本补「（无文字说明）」。
+fn finish_streaming_items(chat: &mut Vec<ChatItem>) {
+    if let Some(ChatItem::Assistant { streaming, text, .. }) = chat.last_mut() {
+        if *streaming && text.is_empty() {
+            *text = "（无文字说明）".to_string();
+        }
+        *streaming = false;
+    }
+}
+
 fn compact_args(args: &serde_json::Value) -> String {
     let s = args.to_string();
     if s.chars().count() > 90 {
@@ -164,6 +260,24 @@ impl Workspace {
 
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.agent_cancel = Some(cancel.clone());
+        let run_id = self.next_run_id;
+        self.next_run_id += 1;
+        // 运行槽：多对话并行的载体——事件按 run_id 路由到这里，
+        // 切走文件后它继续在后台更新，切回来时接管。
+        self.runs.insert(
+            run_id,
+            ChatRun {
+                id: run_id,
+                path: self.file_path.clone(),
+                cancel: cancel.clone(),
+                doc: self.doc.clone(),
+                chat: self.chat.clone(),
+                chat_messages: self.chat_messages.clone(),
+                chat_summary: self.chat_summary.clone(),
+                agent_before: self.agent_before.clone(),
+                busy: true,
+            },
+        );
         let rx = session::spawn_turn(
             self.cfg.clone(),
             TurnInput {
@@ -180,7 +294,10 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let mut rx = rx;
             while let Some(ev) = rx.next().await {
-                if this.update_in(cx, |ws, window, cx| ws.on_agent_event(ev, window, cx)).is_err() {
+                if this
+                    .update_in(cx, |ws, window, cx| ws.on_agent_event(run_id, ev, window, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -194,78 +311,46 @@ impl Workspace {
         self.chat_scroll.scroll_to_bottom();
     }
 
-    fn on_agent_event(&mut self, ev: AgentEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match ev {
-            AgentEvent::TextDelta(s) => {
-                // 工具调用之后模型会开始新一轮回复：此时最后一条是工具行，需要新开一条助手消息
-                let streaming_last = matches!(self.chat.last(), Some(ChatItem::Assistant { streaming: true, .. }));
-                if !streaming_last {
-                    self.chat.push(ChatItem::Assistant {
-                        text: String::new(),
-                        streaming: true,
-                    });
-                }
-                if let Some(ChatItem::Assistant { text, streaming }) = self.chat.last_mut() {
-                    *streaming = true;
-                    text.push_str(&s);
-                }
+    /// 事件按 run_id 路由：先更新运行槽（后台副本），若是当前文件的回合
+    /// 再把槽状态同步到视图；后台回合结束时自动写回文件。
+    fn on_agent_event(
+        &mut self,
+        run_id: u64,
+        ev: AgentEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let finished = matches!(ev, AgentEvent::Done { .. } | AgentEvent::Error(_));
+        let is_current = self
+            .runs
+            .get(&run_id)
+            .is_some_and(|r| r.path == self.file_path);
+        if let Some(run) = self.runs.get_mut(&run_id) {
+            apply_event_to_run(run, &ev);
+        }
+        if is_current {
+            // 槽是唯一数据源：同步到工作区视图（聊天面板、画布、忙碌标记）
+            if let Some(run) = self.runs.get(&run_id) {
+                self.chat = run.chat.clone();
+                self.chat_messages = run.chat_messages.clone();
+                self.chat_summary = run.chat_summary.clone();
+                self.doc = run.doc.clone();
+                self.agent_busy = run.busy;
+                self.agent_cancel = if run.busy { Some(run.cancel.clone()) } else { None };
             }
-            AgentEvent::ToolStart { name, args } => {
-                self.finish_streaming();
-                self.chat.push(ChatItem::Tool {
-                    name,
-                    args: compact_args(&args),
-                    ok: None,
-                    summary: String::new(),
-                });
-            }
-            AgentEvent::ToolEnd { ok, summary } => {
-                if let Some(ChatItem::Tool { ok: slot, summary: sum, .. }) = self.chat.last_mut() {
-                    *slot = Some(ok);
-                    *sum = summary;
-                }
-            }
-            AgentEvent::Notice(note) => {
-                // 开场还没收到文字的空助手气泡先撤掉，避免留一条空消息
-                if matches!(self.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
-                {
-                    self.chat.pop();
-                }
-                self.chat.push(ChatItem::Notice(note));
-            }
-            AgentEvent::Compacted(_) => {
-                // 压缩发生在回合开始：分隔线要插在本回合用户消息之前（其上的历史已被压缩）
-                if matches!(self.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
-                {
-                    self.chat.pop();
-                }
-                let last = self.chat.pop();
-                self.chat.push(ChatItem::Compacted);
-                if let Some(last) = last {
-                    self.chat.push(last);
-                }
-            }
-            AgentEvent::DocChanged(doc) => {
-                self.doc = doc;
+            if matches!(ev, AgentEvent::DocChanged(_)) {
                 self.dirty = true;
                 self.hover_face = None;
                 self.hover_shape = None;
                 self.sync_selection();
             }
-            AgentEvent::Done { messages, summary, .. } => {
-                self.finish_streaming();
-                // 去掉系统提示词（摘要单独保存，下一回合由 run_turn 并入提示词）
-                self.chat_messages = messages.into_iter().filter(|m| m.role != "system").collect();
-                self.chat_summary = summary;
-                self.agent_finish(window, cx);
+            if finished {
+                self.agent_finish(run_id, window, cx);
             }
-            AgentEvent::Error(e) => {
-                self.finish_streaming();
-                self.chat.push(ChatItem::Error(e));
-                self.agent_finish(window, cx);
-            }
+            self.scroll_chat_to_bottom();
+        } else if finished {
+            self.finish_background_run(run_id, cx);
         }
-        self.scroll_chat_to_bottom();
         cx.notify();
     }
 
@@ -278,7 +363,8 @@ impl Workspace {
         }
     }
 
-    fn agent_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 回合结束（当前文件）：收尾撤销记录与自动保存，清理运行槽。
+    fn agent_finish(&mut self, run_id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_busy = false;
         self.agent_cancel = None;
         // 文档没变就不留撤销记录
@@ -296,6 +382,95 @@ impl Workspace {
                 self.write_project(&path, window, cx);
             }
         }
+        self.runs.remove(&run_id);
+    }
+
+    /// 后台回合结束：文档有变化就写回文件（会话已由回合线程追加），刷新文件列表。
+    fn finish_background_run(&mut self, run_id: u64, cx: &mut Context<Self>) {
+        let Some(run) = self.runs.remove(&run_id) else {
+            return;
+        };
+        let changed = run.agent_before.map(|b| run.doc != b).unwrap_or(false);
+        if changed {
+            if let Some(path) = &run.path {
+                let _ = crate::export::project::save(&run.doc, path);
+                self.reload_folders();
+            }
+        }
+        let _ = cx;
+    }
+
+    /// 切换当前文件前调用：把正在进行的回合转入后台（事件继续更新槽）。
+    /// 撤销记录当时压在栈顶，切走时弹掉，避免跨文件撤销混乱；切回时会重新压。
+    pub fn stash_active_run(&mut self) {
+        if let Some(path) = self.file_path.clone() {
+            let ids: Vec<u64> = self
+                .runs
+                .iter()
+                .filter(|(_, r)| r.busy && r.path.as_deref() == Some(path.as_path()))
+                .map(|(k, _)| *k)
+                .collect();
+            for id in ids {
+                if let Some(run) = self.runs.get_mut(&id) {
+                    run.doc = self.doc.clone();
+                    run.chat = self.chat.clone();
+                    run.chat_messages = self.chat_messages.clone();
+                    run.chat_summary = self.chat_summary.clone();
+                    run.agent_before = self.agent_before.clone();
+                }
+                self.history.pop_last_record();
+            }
+        }
+        self.agent_busy = false;
+        self.agent_cancel = None;
+        self.agent_before = None;
+    }
+
+    /// 打开文件时若该文件的对话还在进行：接管实时状态（文档取槽里的最新值，
+    /// 而不是磁盘上的旧版本），并恢复撤销上下文。
+    pub fn take_over_active_run(&mut self, path: &std::path::Path) -> bool {
+        let Some(run) = self
+            .runs
+            .values()
+            .find(|r| r.busy && r.path.as_deref() == Some(path))
+            .cloned()
+        else {
+            return false;
+        };
+        self.doc = run.doc.clone();
+        self.chat = run.chat.clone();
+        self.chat_messages = run.chat_messages.clone();
+        self.chat_summary = run.chat_summary.clone();
+        self.agent_busy = true;
+        self.agent_cancel = Some(run.cancel.clone());
+        self.agent_before = run.agent_before.clone();
+        // 恢复回合的撤销记录（切走时弹掉了）
+        if let Some(before) = &run.agent_before {
+            self.history.record(before.clone());
+        }
+        true
+    }
+
+    /// 取消并丢弃指定文件的所有运行（删除文件时调用）。
+    pub fn drop_runs_for(&mut self, path: &std::path::Path) {
+        let ids: Vec<u64> = self
+            .runs
+            .iter()
+            .filter(|(_, r)| r.path.as_deref() == Some(path))
+            .map(|(k, _)| *k)
+            .collect();
+        for id in ids {
+            if let Some(run) = self.runs.remove(&id) {
+                run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// 指定文件是否有进行中的对话（重命名前守卫）。
+    pub fn has_active_run(&self, path: &std::path::Path) -> bool {
+        self.runs
+            .values()
+            .any(|r| r.busy && r.path.as_deref() == Some(path))
     }
 
     pub fn chat_stop(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -314,9 +489,10 @@ impl Workspace {
         self.chat.clear();
         self.chat_messages.clear();
         self.chat_summary = None;
-        // 会话文件一并清空（保留文件本身，等待新对话追加）
+        // 会话文件一并清空（保留文件本身，等待新对话追加）；运行槽同步清空
         if let Some(path) = self.file_path.clone() {
             let _ = crate::agent::session_store::rewrite(&path, &[]);
+            self.drop_runs_for(&path);
         }
         cx.notify();
     }

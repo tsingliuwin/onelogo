@@ -20,6 +20,7 @@ pub const COMPACT_KEEP: usize = 16;
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
+    // Clone：多对话并行时事件要同时更新后台运行槽与当前视图
     /// 助手文本增量。
     TextDelta(String),
     ToolStart {
@@ -147,6 +148,8 @@ pub fn run_turn(
         let events = match request(cfg, &messages, &schemas) {
             Ok(e) => e,
             Err(e) => {
+                // 请求失败也要把已进行的对话落盘（至少保留用户消息与已完成的工具往返）
+                persist(&messages);
                 send(AgentEvent::Error(e));
                 return;
             }
@@ -160,6 +163,7 @@ pub fn run_turn(
                 }
                 LlmEvent::Done(t) => turn = t,
                 LlmEvent::Error(e) => {
+                    persist(&messages);
                     send(AgentEvent::Error(e));
                     return;
                 }

@@ -211,6 +211,8 @@ impl Workspace {
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match project::load_with_chat(path) {
             Ok((doc, legacy_chat)) => {
+                // 当前文件的对话还在跑：先转入后台（弹掉回合撤销记录），再压「切回」撤销记录
+                self.stash_active_run();
                 if self.draft_dir.is_none() {
                     self.history.record(self.doc.clone());
                 }
@@ -234,6 +236,8 @@ impl Workspace {
                 self.mouse_doc = None;
                 self.dirty = false;
                 self.needs_fit = true;
+                // 该文件的对话还在进行：接管实时进度（文档取槽里的最新值而非磁盘）
+                self.take_over_active_run(path);
                 match path.parent() {
                     Some(dir) if self.in_workspace(dir) => {
                         self.expand_to(path);
@@ -255,6 +259,8 @@ impl Workspace {
     /// 在某个文件夹里新建草稿：空白画布，不落盘。
     /// 用户不发对话就切换走，草稿随之消失；发了对话才落成文件（[`Self::persist_draft`]）。
     pub fn new_draft(&mut self, dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        // 当前文件的对话还在跑：转入后台继续
+        self.stash_active_run();
         self.doc = Document::new(Default::default());
         self.history = History::new(200);
         self.chat.clear();
@@ -385,6 +391,17 @@ impl Workspace {
             cx.notify();
             return; // 没改
         }
+        // 对话进行中不允许重命名：回合线程按旧路径写会话，改名会把会话写散
+        if self.has_active_run(&path) {
+            window.push_notification(
+                gpui_kit::component::notification::Notification::error(
+                    "该 logo 的对话还在进行，先完成或停止后再重命名",
+                ),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         if new_name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || new_name == "." || new_name == ".." {
             window.push_notification(
                 gpui_kit::component::notification::Notification::error("名字不能为空，也不能包含 / \\ : * ? \" < > |"),
@@ -470,6 +487,8 @@ impl Workspace {
         match std::fs::remove_file(path) {
             Ok(()) => {
                 session_store::remove(path);
+                // 该文件进行中的对话一并取消丢弃（事件不再写回已删除的文件）
+                self.drop_runs_for(path);
                 // 正在编辑的就是它：画布保留，变成未保存状态
                 if self.file_path.as_ref() == Some(&path.to_path_buf()) {
                     self.file_path = None;
@@ -513,10 +532,11 @@ impl Workspace {
     fn delete_group_confirmed(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match std::fs::remove_dir_all(path) {
             Ok(()) => {
-                // 分组里的每个 logo 的会话文件一并删除
+                // 分组里的每个 logo 的会话文件一并删除；进行中的对话取消丢弃
                 for node in files::list_tree(path, 0) {
                     if !node.is_dir {
                         session_store::remove(&node.path);
+                        self.drop_runs_for(&node.path);
                     }
                 }
                 let inside = |p: &Path| p.starts_with(path);

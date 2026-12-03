@@ -131,6 +131,9 @@ pub struct Workspace {
     pub chat_messages: Vec<Message>,
     /// 早期对话压缩出的摘要（随会话文件保存/恢复）。
     pub chat_summary: Option<String>,
+    /// 进行中的对话回合（含后台运行），按 run_id 路由事件。
+    pub runs: std::collections::HashMap<u64, crate::ui::chat::ChatRun>,
+    pub next_run_id: u64,
     pub chat_input: Entity<TextareaState>,
     pub chat_scroll: ScrollHandle,
 
@@ -182,6 +185,8 @@ impl Workspace {
             chat: Vec::new(),
             chat_messages: Vec::new(),
             chat_summary: None,
+            runs: std::collections::HashMap::new(),
+            next_run_id: 0,
             chat_input,
             chat_scroll: ScrollHandle::new(),
 
