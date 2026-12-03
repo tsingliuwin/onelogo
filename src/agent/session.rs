@@ -231,14 +231,35 @@ fn compact(
     let keep = COMPACT_KEEP.min(history.len() / 2).max(1);
     let split = history.len() - keep;
     let (old, recent) = history.split_at(split);
+    // 摘要请求瘦身：工具输出是体积大头（ASCII 预览图、区域列表等），对总结没有全文价值，
+    // 截到 300 字符；开头若是孤立的 tool 消息（接口要求 assistant 在前）则跳过
+    let slim = |m: &Message| {
+        if m.role == "tool" && m.content.chars().count() > 300 {
+            let cut: String = m.content.chars().take(300).collect();
+            Message {
+                role: m.role.clone(),
+                content: format!("{cut}…（截断）"),
+                tool_calls: m.tool_calls.clone(),
+                tool_call_id: m.tool_call_id.clone(),
+            }
+        } else {
+            m.clone()
+        }
+    };
+    let old_slim: Vec<Message> = old.iter().map(slim).skip_while(|m| m.role == "tool").collect();
     let mut msgs = vec![Message::system(
         "把下面这段 logo 设计对话压缩成一段简洁的中文摘要：保留用户的核心需求、已经确定的构图与配色、尚未完成的调整。直接输出摘要正文。",
     )];
-    msgs.extend(old.iter().cloned());
+    msgs.extend(old_slim);
     if let Some(s) = summary.as_deref() {
         msgs.push(Message::user(&format!("（先前已有摘要，请合并）{s}")));
     }
     let summarized = request(cfg, &msgs, &Value::Null)
+        .map_err(|e| {
+            // 摘要失败要给出原因，让人知道是限流还是请求太大
+            send(AgentEvent::Notice(format!("对话压缩失败：{e}")));
+            e
+        })
         .ok()
         .map(collect_text)
         .filter(|t| !t.trim().is_empty());
@@ -254,7 +275,7 @@ fn compact(
         None => {
             *history = recent.to_vec();
             send(AgentEvent::Notice(format!(
-                "上下文过长，已截断 {split} 条早期消息（会话文件中仍保留完整历史）"
+                "上下文过长，改用截断：只把最近 {keep} 条发给模型（{split} 条早期消息不再进上下文，完整历史仍在会话文件里）"
             )));
         }
     }

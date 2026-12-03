@@ -407,7 +407,13 @@ fn compaction_failure_falls_back_to_truncation() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("已截断 3 条早期消息")))
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("改用截断")))
+    );
+    // 压缩失败原因也会提示
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("对话压缩失败：网络错误")))
     );
     let done = events
         .iter()
