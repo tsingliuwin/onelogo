@@ -15,6 +15,24 @@ tiny-skia = { version = "0.12.0", features = ["png-format"] }
 time = { version = "0.3", features = ["local-offset", "formatting"] }
 ureq = { version = "3.5.2", features = ["json"] }
 
+# Auto-update (self-hosted latest.json + minisign-verified artifacts):
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "stream",
+    "json",
+] }
+semver = "1"
+minisign-verify = "0.2"
+zip = "2"
+
+[dev-dependencies]
+# Full minisign crate (generate keypair + sign), used only by the
+# examples/gen_minisign_keypair.rs and examples/sign_release.rs helpers (local
+# keygen + CI signing). The app itself verifies with the lighter
+# `minisign-verify` (a normal dep above). Dev-only so it never ships in a
+# release binary.
+minisign = "0.9.1"
+
 # Recommended by gpui-kit.com/docs/installation: keep the UI stack optimized in
 # dev builds so the app is responsive; only our own crate stays at opt-level 0.
 [profile.dev]

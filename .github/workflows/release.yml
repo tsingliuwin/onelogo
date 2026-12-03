@@ -1,0 +1,209 @@
+# OneLogo - automated release builds for Windows, with self-hosted
+# auto-update artifacts (minisign-signed, uploaded to a CDN/R2, with a
+# latest.json manifest).
+#
+# Setup:
+#   1. Create a GitHub repo (mirror of your Gitee repo); git remote add github.
+#   2. Generate a minisign keypair locally:
+#        cargo run --example gen_minisign_keypair -- "<password>"
+#      Paste the printed base64 into src/updater.rs::MINISIGN_PUBKEY, and set
+#      GitHub secrets MINISIGN_PRIVATE_KEY (contents of minisign.key) +
+#      MINISIGN_PRIVATE_KEY_PASSWORD.
+#   3. Configure repo Variables + Secrets (see UPDATER_CONFIG.md):
+#        vars.CDN_BASE            public CDN base URL, e.g. https://cdn.example.com
+#        secrets.R2_ENDPOINT / R2_BUCKET / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY
+#   4. git tag v0.1.0 && git push github v0.1.0
+#   5. Actions build -> zips on the Releases page + signed updater artifacts
+#      + latest.json on the CDN. Running clients auto-update from latest.json.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: onelogo.exe
+            archive: onelogo-${{ github.ref_name }}-win-x64.zip
+            updater_archive: onelogo-${{ github.ref_name }}-win-x64.zip
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: "onelogo-${{ matrix.target }}"
+          save-if: "true"
+          cache-on-failure: "true"
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive `
+            -Path target/${{ matrix.target }}/release/${{ matrix.artifact }} `
+            -DestinationPath ${{ matrix.archive }}
+
+      - name: Build installer (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          set -euo pipefail
+          choco install nsis --no-progress -y
+          NSIS_DIR="/c/Program Files (x86)/NSIS"
+          [ -d "$NSIS_DIR" ] || NSIS_DIR="/c/Program Files/NSIS"
+          export PATH="$NSIS_DIR:$PATH"
+          command -v makensis >/dev/null 2>&1 || { echo "makensis not found"; exit 127; }
+          VERSION="${GITHUB_REF_NAME#v}"
+          EXEPATH=$(cygpath -w "$(pwd)/target/${{ matrix.target }}/release/${{ matrix.artifact }}")
+          OUTFILE=$(cygpath -w "$(pwd)/onelogo-${GITHUB_REF_NAME}-win-x64-setup.exe")
+          makensis -V2 \
+            "/DVERSION=$VERSION" \
+            "/DTAG=${GITHUB_REF_NAME}" \
+            "/DEXEPATH=$EXEPATH" \
+            "/DOUTFILE=$OUTFILE" \
+            installer/installer.nsi
+          ls -la "onelogo-${GITHUB_REF_NAME}-win-x64-setup.exe"
+
+      - name: Sign updater artifact (minisign)
+        shell: bash
+        env:
+          MINISIGN_PRIVATE_KEY: ${{ secrets.MINISIGN_PRIVATE_KEY }}
+          MINISIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.MINISIGN_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$MINISIGN_PRIVATE_KEY" > minisign.key
+          cargo run --release --example sign_release -- "${{ matrix.updater_archive }}" minisign.key "$MINISIGN_PRIVATE_KEY_PASSWORD"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.target }}
+          path: |
+            ${{ matrix.archive }}
+            ${{ matrix.updater_archive }}
+            ${{ matrix.updater_archive }}.sig
+            onelogo-*-setup.exe
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            echo "body<<EOF" >> "$GITHUB_OUTPUT"
+            git log --oneline --no-merges "$PREV_TAG"..HEAD >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+          else
+            echo "body<<EOF" >> "$GITHUB_OUTPUT"
+            git log --oneline --no-merges HEAD >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload artifacts + signatures to CDN (R2)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          for f in onelogo-*.zip onelogo-*.sig onelogo-*-setup.exe; do
+            [ -e "$f" ] || continue
+            aws s3 cp "$f" "s3://$R2_BUCKET/$f" --endpoint-url "$R2_ENDPOINT" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+      - name: Generate latest.json
+        env:
+          CDN_BASE: ${{ vars.CDN_BASE }}
+          RELEASE_NOTES: ${{ steps.changelog.outputs.body }}
+        run: |
+          set -euo pipefail
+          node <<'EOF'
+          const fs = require("fs");
+          const tag = process.env.GITHUB_REF_NAME;
+          const version = tag.replace(/^v/, "");
+          const cdn = process.env.CDN_BASE;
+          const specs = [
+            { re: /-win-x64\.zip$/, platform: "windows-x86_64" },
+          ];
+          const platforms = {};
+          for (const file of fs.readdirSync("artifacts")) {
+            if (!file.endsWith(".sig")) continue;
+            const artifact = file.slice(0, -4);
+            const spec = specs.find((s) => s.re.test(artifact));
+            if (!spec) continue;
+            const signature = fs.readFileSync("artifacts/" + file, "utf8").trim();
+            platforms[spec.platform] = { signature, url: `${cdn}/${artifact}` };
+          }
+          if (Object.keys(platforms).length === 0) {
+            console.error("no signed artifacts found; skipping latest.json");
+            process.exit(1);
+          }
+          const notes = process.env.RELEASE_NOTES || `OneLogo ${version}`;
+          const manifest = { version, notes, pubdate: new Date().toISOString(), platforms };
+          fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          console.log(fs.readFileSync("latest.json", "utf8"));
+          EOF
+
+      - name: Upload latest.json to CDN (R2)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          aws s3 cp latest.json "s3://$R2_BUCKET/onelogo-latest.json" \
+            --endpoint-url "$R2_ENDPOINT" --content-type "application/json" \
+            --cache-control "no-cache, must-revalidate"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.zip
+            artifacts/*.sig
+            artifacts/*-setup.exe
+            latest.json
+          body: ${{ steps.changelog.outputs.body }}
+          draft: false
+          prerelease: false
