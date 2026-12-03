@@ -950,17 +950,31 @@ impl Workspace {
                     .pl(indent)
                     .mx_1()
                     .rounded(px(6.0))
+                    .relative()
                     .when(is_current, |d| d.bg(list_active))
                     .hover(|s| s.bg(list_hover))
                     .when(!renaming, |d| {
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| this.open_path(&path, window, cx)))
                     })
+                    // 状态点：行的左上角（缩略图外面的行内边距区），不盖住 logo 也不占布局空间
+                    .when_some(status_dot, |d, c| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(1.0))
+                                .left(px(1.0))
+                                .size(px(8.0))
+                                .rounded_full()
+                                .bg(c)
+                                .border_1()
+                                .border_color(cx.theme().background),
+                        )
+                    })
                     .child(
                         div()
                             .size(px(44.0))
                             .flex_shrink_0()
-                            .relative()
                             .rounded(px(4.0))
                             .border_1()
                             .border_color(border)
@@ -974,19 +988,6 @@ impl Workspace {
                             })
                             .when(!has_thumb, |d| {
                                 d.child(Icon::new(Lucide::File).small().text_color(muted))
-                            })
-                            .when_some(status_dot, |d, c| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(2.0))
-                                        .left(px(2.0))
-                                        .size(px(8.0))
-                                        .rounded_full()
-                                        .bg(c)
-                                        .border_1()
-                                        .border_color(cx.theme().background),
-                                )
                             }),
                     )
                     .child(
