@@ -249,6 +249,8 @@ impl Workspace {
                 self.take_over_active_run(path);
                 // 打开即查看：清掉状态点
                 self.chat_status.remove(path);
+                // 打开时滚动到对话底部（最新消息）
+                self.chat_scroll.scroll_to_bottom();
                 match path.parent() {
                     Some(dir) if self.in_workspace(dir) => {
                         self.expand_to(path);

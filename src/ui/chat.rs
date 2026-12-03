@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, Textarea};
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, FocusableExt, Icon, Selectable, Sizable, WindowExt};
 use futures::StreamExt;
 use gpui_kit::prelude::FluentBuilder;
@@ -656,6 +657,7 @@ impl Workspace {
                 }))
                 .into_any_element()
         } else {
+            // 带滚动条的滚动区（GPUI 内置 overflow_y_scroll 不画滚动条）
             v_flex()
                 .id(CHAT_LOG_ID)
                 .track_scroll(&self.chat_scroll)
@@ -677,6 +679,7 @@ impl Workspace {
                             .child("上下文正在压缩…"),
                     )
                 })
+                .vertical_scrollbar(&self.chat_scroll)
                 .into_any_element()
         };
 
