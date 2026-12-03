@@ -16,11 +16,6 @@ time = { version = "0.3", features = ["local-offset", "formatting"] }
 ureq = { version = "3.5.2", features = ["json"] }
 
 # Auto-update (self-hosted latest.json + minisign-verified artifacts):
-reqwest = { version = "0.12", default-features = false, features = [
-    "rustls-tls",
-    "stream",
-    "json",
-] }
 semver = "1"
 minisign-verify = "0.2"
 zip = "2"
