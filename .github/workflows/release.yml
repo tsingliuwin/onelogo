@@ -92,11 +92,12 @@ jobs:
       - name: Sign updater artifact (minisign)
         shell: bash
         env:
-          MINISIGN_PRIVATE_KEY: ${{ secrets.MINISIGN_PRIVATE_KEY }}
+          MINISIGN_PRIVATE_KEY_B64: ${{ secrets.MINISIGN_PRIVATE_KEY_B64 }}
           MINISIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.MINISIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          printf '%s' "$MINISIGN_PRIVATE_KEY" > minisign.key
+          # Secret 存的是 base64 编码后的 minisign.key 文件内容（单行，无换行符问题）
+          echo "$MINISIGN_PRIVATE_KEY_B64" | base64 -d > minisign.key
           cargo run --release --example sign_release -- "${{ matrix.updater_archive }}" minisign.key "$MINISIGN_PRIVATE_KEY_PASSWORD"
 
       - name: Upload build artifacts
