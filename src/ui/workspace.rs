@@ -947,9 +947,9 @@ impl Render for Workspace {
                             ))
                             .child(
                                 resizable_panel()
-                                    .size(px(200.0))
+                                    .size(px(220.0))
                                     // 左侧目录面板的宽度上下限
-                                    .size_range(px(160.0)..px(320.0))
+                                    .size_range(px(160.0)..px(360.0))
                                     .flex_none()
                                     // 条件增删子面板会让分组内部的面板槽位错位，
                                     // 布局炸开；用面板自带的 visible 开关，槽位保持不变
@@ -959,9 +959,9 @@ impl Render for Workspace {
                             .child(canvas.into_any_element())
                             .child(
                                 resizable_panel()
-                                    .size(px(280.0))
+                                    .size(px(320.0))
                                     // 右侧对话面板的宽度上下限
-                                    .size_range(px(240.0)..px(400.0))
+                                    .size_range(px(240.0)..px(440.0))
                                     .flex_none()
                                     // 简易模式：右侧整栏收起，对话改为画布底部的胶囊输入
                                     .visible(!self.chat_simple)
