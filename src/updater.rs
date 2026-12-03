@@ -19,7 +19,7 @@ use std::process::Command;
 pub const MANIFEST_URL: &str = "https://REPLACE_ME-cdn.example.com/onelogo/onelogo-latest.json";
 
 /// minisign public key — the **base64 line** (second line) of `minisign.pub`.
-pub const MINISIGN_PUBKEY: &str = "RWSnuqlrZjViBN7HqeuJYjsrz1bq73Z+UOjf7Gt/GhHBO0yRsnLVvMY9";
+pub const MINISIGN_PUBKEY: &str = "RWScXhIjrfHLy+tmoctmyQhvGtLnWzHL1rLTl4/o2DbCU8vzVo+IGTmd";
 
 pub fn signing_configured() -> bool {
     !MINISIGN_PUBKEY.contains("REPLACE_ME")
