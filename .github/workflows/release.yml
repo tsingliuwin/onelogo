@@ -162,11 +162,13 @@ jobs:
           PRODUCT_DIR: onelogo
         run: |
           set -euo pipefail
+          # CDN_BASE 变量未设或为空时，用硬编码域名兜底
+          export CDN_BASE="${CDN_BASE:-https://meetcodingopensourcecdn.xi-n.com}"
           node <<'EOF'
           const fs = require("fs");
           const tag = process.env.GITHUB_REF_NAME;
           const version = tag.replace(/^v/, "");
-          const cdn = process.env.CDN_BASE;
+          const cdn = process.env.CDN_BASE || "https://meetcodingopensourcecdn.xi-n.com";
           const product = process.env.PRODUCT_DIR;
           const specs = [
             { re: /-win-x64\.zip$/, platform: "windows-x86_64" },
