@@ -64,7 +64,8 @@ pub struct TurnInput {
 }
 
 /// 发请求的函数：真实实现为 `llm::request_blocking`，测试可注入假实现。
-pub type RequestFn<'a> = dyn Fn(&LlmConfig, &[Message], &Value) -> Result<Vec<LlmEvent>, String> + 'a;
+pub type RequestFn<'a> =
+    dyn Fn(&LlmConfig, &[Message], &Value, &mut dyn FnMut(LlmEvent)) -> Result<(), String> + 'a;
 
 /// 去掉系统提示词并截断历史。
 pub fn trim_history(messages: &[Message]) -> Vec<Message> {
@@ -148,21 +149,28 @@ pub fn run_turn(
     let mut doc = doc;
 
     for _ in 0..cfg.max_tool_rounds {
-        let events = match request(cfg, &messages, &schemas) {
-            Ok(e) => e,
-            Err(e) => {
+        // 真流式：SSE 每解析出一条事件就实时发给 UI（文字逐段到达），
+        // 同时收集起来在回合结束后拼装 AssistantTurn
+        let mut collected: Vec<LlmEvent> = Vec::new();
+        {
+            let mut sink = |ev: LlmEvent| {
+                if let LlmEvent::Delta(s) = &ev {
+                    send(AgentEvent::TextDelta(s.clone()));
+                }
+                collected.push(ev);
+            };
+            if let Err(e) = request(cfg, &messages, &schemas, &mut sink) {
                 // 请求失败也要把已进行的对话落盘（至少保留用户消息与已完成的工具往返）
                 persist(&messages);
                 send(AgentEvent::Error(e));
                 return;
             }
-        };
+        }
         let mut turn = AssistantTurn::default();
-        for ev in events {
+        for ev in collected {
             match ev {
                 LlmEvent::Delta(s) => {
                     turn.text.push_str(&s);
-                    send(AgentEvent::TextDelta(s));
                 }
                 LlmEvent::Done(t) => turn = t,
                 LlmEvent::Error(e) => {
@@ -259,10 +267,23 @@ fn compact(
     }
     // 用户视角只有两个状态：正在压缩 → 已压缩（分隔线）。摘要成败的细节不展示。
     send(AgentEvent::Compacting);
-    let summarized = request(cfg, &msgs, &Value::Null)
-        .ok()
-        .map(collect_text)
-        .filter(|t| !t.trim().is_empty());
+    // 摘要请求的输出不进聊天面板，只在本地收集文字
+    let mut text = String::new();
+    let summarized = {
+        let mut sink = |ev: LlmEvent| match ev {
+            LlmEvent::Delta(s) => text.push_str(&s),
+            LlmEvent::Done(t) => {
+                if !t.text.is_empty() {
+                    text = t.text;
+                }
+            }
+            LlmEvent::Error(_) => {}
+        };
+        request(cfg, &msgs, &Value::Null, &mut sink)
+            .ok()
+            .filter(|_| !text.trim().is_empty())
+            .map(|_| text)
+    };
     match summarized {
         Some(text) => {
             *summary = Some(text.trim().to_string());
@@ -278,23 +299,6 @@ fn compact(
             send(AgentEvent::Compacted(split));
         }
     }
-}
-
-/// 从一次回复的事件里取出全部文字。
-fn collect_text(events: Vec<LlmEvent>) -> String {
-    let mut text = String::new();
-    for ev in events {
-        match ev {
-            LlmEvent::Delta(s) => text.push_str(&s),
-            LlmEvent::Done(turn) => {
-                if !turn.text.is_empty() {
-                    text = turn.text;
-                }
-            }
-            LlmEvent::Error(_) => {}
-        }
-    }
-    text
 }
 
 /// 启动一回合到独立线程，返回事件接收端。
@@ -314,7 +318,9 @@ pub fn spawn_turn(
             input,
             doc,
             &tx,
-            &|cfg, msgs, tools| crate::agent::llm::request_blocking_with_hook(cfg, msgs, tools, &hook),
+            &|cfg, msgs, tools, sink| {
+                crate::agent::llm::request_blocking_with_hook(cfg, msgs, tools, sink, &hook)
+            },
             &cancel,
         );
     });

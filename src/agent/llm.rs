@@ -230,21 +230,27 @@ pub const MAX_RATE_LIMIT_RETRIES: u32 = 3;
 pub type RetryHook<'a> = dyn Fn(&str) + 'a;
 
 /// 发起一次阻塞式流式请求，读完整条 SSE 后返回事件序列。429 自动重试。
+/// 事件接收端：SSE 每解析出一条就实时回调（真正的流式，文字逐段到达）。
+pub type LlmSink<'a> = dyn FnMut(LlmEvent) + 'a;
+
+/// 收集全部事件（等流结束一次性返回）。测试与一次性消费用。
 pub fn request_blocking(
     cfg: &LlmConfig,
     messages: &[Message],
     tools: &Value,
-) -> Result<Vec<LlmEvent>, String> {
-    request_blocking_with_hook(cfg, messages, tools, &|_| {})
+    sink: &mut LlmSink<'_>,
+) -> Result<(), String> {
+    request_blocking_with_hook(cfg, messages, tools, sink, &|_| {})
 }
 
-/// 同 [`request_blocking`]，每次限流重试前调用 `hook` 报告进度。
+/// 每次限流重试前调用 `hook` 报告进度；事件实时经 `sink` 回调。
 pub fn request_blocking_with_hook(
     cfg: &LlmConfig,
     messages: &[Message],
     tools: &Value,
+    sink: &mut LlmSink<'_>,
     hook: &RetryHook<'_>,
-) -> Result<Vec<LlmEvent>, String> {
+) -> Result<(), String> {
     let body = build_request(cfg, messages, tools);
     // 4xx/5xx 也作为响应返回，才能读到 Retry-After 并决定是否重试
     let agent = ureq::Agent::config_builder()
@@ -284,22 +290,23 @@ pub fn request_blocking_with_hook(
             ));
         }
         let mut state = StreamState::default();
-        let mut events = Vec::new();
         let reader = resp.body_mut().as_reader();
         for line in std::io::BufReader::new(reader).lines() {
             let line = line.map_err(|e| format!("读取响应失败：{e}"))?;
             if let Some(data) = line.strip_prefix("data:") {
                 for ev in state.feed(data)? {
                     let is_done = matches!(ev, LlmEvent::Done(_));
-                    events.push(ev);
+                    sink(ev);
                     if is_done {
-                        return Ok(events);
+                        return Ok(());
                     }
                 }
             }
         }
-        events.extend(state.finish());
-        return Ok(events);
+        for ev in state.finish() {
+            sink(ev);
+        }
+        return Ok(());
     }
 }
 

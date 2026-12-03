@@ -55,11 +55,21 @@ fn request_body_carries_tools_and_stream() {
 }
 
 /// 假请求：按调用次序返回预设回复。
-fn scripted(script: Vec<Vec<LlmEvent>>) -> impl Fn(&LlmConfig, &[Message], &Value) -> Result<Vec<LlmEvent>, String> {
+fn scripted(
+    script: Vec<Vec<LlmEvent>>,
+) -> impl Fn(&LlmConfig, &[Message], &Value, &mut dyn FnMut(LlmEvent)) -> Result<(), String> {
     let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    move |_cfg, _msgs, _tools| {
+    move |_cfg, _msgs, _tools, sink: &mut dyn FnMut(LlmEvent)| {
         let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        script.get(i).cloned().ok_or_else(|| "no more script".to_string())
+        match script.get(i) {
+            Some(evs) => {
+                for ev in evs.clone() {
+                    sink(ev);
+                }
+                Ok(())
+            }
+            None => Err("no more script".to_string()),
+        }
     }
 }
 
@@ -260,8 +270,15 @@ fn rate_limit_retries_then_succeeds() {
     let mut cfg = LlmConfig::default();
     cfg.base_url = url;
     let (notes, hook) = notes_sink();
-    let events =
-        llm::request_blocking_with_hook(&cfg, &[Message::user("hi")], &json!([]), &hook).unwrap();
+    let mut events = Vec::new();
+    llm::request_blocking_with_hook(
+        &cfg,
+        &[Message::user("hi")],
+        &json!([]),
+        &mut |ev| events.push(ev),
+        &hook,
+    )
+    .unwrap();
     handle.join().unwrap();
     assert!(matches!(events.last(), Some(LlmEvent::Done(_))));
     assert_eq!(notes.lock().unwrap().len(), 2, "两次限流各报告一次重试");
@@ -273,8 +290,14 @@ fn rate_limit_gives_up_after_three_retries() {
     let mut cfg = LlmConfig::default();
     cfg.base_url = url;
     let (notes, hook) = notes_sink();
-    let err = llm::request_blocking_with_hook(&cfg, &[Message::user("hi")], &json!([]), &hook)
-        .unwrap_err();
+    let err = llm::request_blocking_with_hook(
+        &cfg,
+        &[Message::user("hi")],
+        &json!([]),
+        &mut |_ev| {},
+        &hook,
+    )
+    .unwrap_err();
     handle.join().unwrap();
     assert!(err.contains("429"), "{err}");
     assert!(err.contains("已重试 3 次"), "{err}");
@@ -370,15 +393,16 @@ fn compaction_failure_falls_back_to_truncation() {
     use std::sync::atomic::AtomicUsize;
     let history: Vec<Message> = (0..5).map(|i| Message::user(&format!("历史{i}"))).collect();
     let n = std::sync::Arc::new(AtomicUsize::new(0));
-    let request = move |_cfg: &LlmConfig, _m: &[Message], _t: &Value| {
+    let request = move |_cfg: &LlmConfig, _m: &[Message], _t: &Value, sink: &mut dyn FnMut(LlmEvent)| {
         let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if i == 0 {
             Err("网络错误".to_string())
         } else {
-            Ok(vec![LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
+            sink(LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
                 text: "完成".into(),
                 tool_calls: vec![],
-            })])
+            }));
+            Ok(())
         }
     };
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
