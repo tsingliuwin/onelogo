@@ -979,10 +979,13 @@ impl Workspace {
             accent: Rgba { r: 0.96, g: 0.62, b: 0.04, a: 1.0 },
             border: theme.border,
         };
-        let cursor = match (self.drag.is_some(), self.tool, self.hover_shape) {
-            (true, _, _) | (false, Tool::Pan, _) => CursorStyle::ClosedHand,
-            (false, Tool::Select, Some(_)) => CursorStyle::PointingHand,
-            (false, Tool::Select, None) => CursorStyle::Arrow,
+        // 画板外是背景：悬停张开手（可拖动），拖动中/空格/平移工具闭合手
+        let off_board = self.mouse_doc.is_some_and(|p| !self.doc.bounds().contains(p));
+        let cursor = match (self.drag.is_some(), self.tool, self.hover_shape, off_board) {
+            (true, _, _, _) => CursorStyle::ClosedHand,
+            (false, Tool::Pan, _, _) | (false, _, _, true) => CursorStyle::OpenHand,
+            (false, Tool::Select, Some(_), _) => CursorStyle::PointingHand,
+            (false, Tool::Select, None, _) => CursorStyle::Arrow,
             _ => CursorStyle::Crosshair,
         };
         let prepaint_entity = entity.clone();
