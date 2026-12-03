@@ -15,8 +15,7 @@ use std::process::Command;
 
 /// URL of the `latest.json` manifest.
 /// 共享桶 opensource（CDN_BASE 指向桶根），按产品名建子目录：`/onelogo/onelogo-latest.json`。
-/// 未来新开源产品改 PRODUCT_DIR + 此常量即可复用同一个桶和密钥。
-pub const MANIFEST_URL: &str = "https://REPLACE_ME-cdn.example.com/onelogo/onelogo-latest.json";
+pub const MANIFEST_URL: &str = "https://meetcodingopensourcecdn.xi-n.com/onelogo/onelogo-latest.json";
 
 /// minisign public key — the **base64 line** (second line) of `minisign.pub`.
 pub const MINISIGN_PUBKEY: &str = "RWScXhIjrfHLy+tmoctmyQhvGtLnWzHL1rLTl4/o2DbCU8vzVo+IGTmd";
