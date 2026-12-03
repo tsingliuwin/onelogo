@@ -554,7 +554,8 @@ impl Workspace {
                 .justify_end()
                 .child(
                     div()
-                        .max_w(px(520.0))
+                        // 宽度上限取面板可用宽度（相对宽度），长消息在面板内自动换行
+                        .max_w_full()
                         .px_3()
                         .py_1()
                         .rounded(px(10.0))
