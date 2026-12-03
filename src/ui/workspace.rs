@@ -687,15 +687,17 @@ impl Workspace {
     }
 
     /// 把画板拉回可视区（放不下时顶/左对齐，跑出时居中）。
+    /// 缩放后把画板拉回可视区（放不下时顶/左对齐，跑出时居中）。
+    /// 用小边距而非 fit_margins：夹取的目的是「不丢画板」，
+    /// 大边距会在缩放时把画板推离锚点，破坏以鼠标为中心的缩放体验。
     fn clamp_view(&mut self) {
         if let Some(b) = self.canvas_bounds {
-            let (l, t, _, _) = self.fit_margins(b);
             self.view.clamp_to(
                 self.doc.bounds(),
                 f32::from(b.size.width),
                 f32::from(b.size.height),
-                l,
-                t,
+                20.0,
+                20.0,
             );
         }
     }
