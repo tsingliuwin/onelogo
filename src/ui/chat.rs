@@ -657,13 +657,13 @@ impl Workspace {
                 }))
                 .into_any_element()
         } else {
-            // 带滚动条的滚动区（GPUI 内置 overflow_y_scroll 不画滚动条）
-            v_flex()
+            // 滚动区结构（与组件库 message_scroller/tree 一致）：
+            // relative 外层容器 = 滚动条覆盖层的定位锚点；内部才是 track_scroll 的滚动元素
+            let log = v_flex()
                 .id(CHAT_LOG_ID)
                 .track_scroll(&self.chat_scroll)
                 .overflow_y_scroll()
-                .flex_1()
-                .min_h_0()
+                .size_full()
                 .p_3()
                 .gap_2()
                 .children(items)
@@ -678,7 +678,13 @@ impl Workspace {
                             .child(Icon::new(Lucide::LoaderCircle).xsmall())
                             .child("上下文正在压缩…"),
                     )
-                })
+                });
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(log)
+                // 滚动条覆盖层：绝对定位叠在滚动区右侧（GPUI 内置 overflow_y_scroll 不画滚动条）
                 .vertical_scrollbar(&self.chat_scroll)
                 .into_any_element()
         };
