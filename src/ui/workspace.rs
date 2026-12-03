@@ -382,7 +382,7 @@ impl Workspace {
                 // 按上次同一种适配档位重算（100% 或 适配）
                 self.apply_fit(bounds, self.fit_plain);
             } else {
-                let (l, t, _, _) = self.fit_margins();
+                let (l, t, _, _) = self.fit_margins(bounds);
                 self.view.clamp_to(
                     self.doc.bounds(),
                     f32::from(bounds.size.width),
@@ -395,16 +395,34 @@ impl Workspace {
         }
     }
 
-    /// 适配时为各悬浮层留出的边距：左（属性面板）、上（工具栏）、右、下（对话胶囊/缩放条）。
-    fn fit_margins(&self) -> (f32, f32, f32, f32) {
+    /// 适配时为各悬浮层留出的边距。左右对称，画板保持水平居中：
+    /// 上避工具栏、下避对话胶囊/缩放条；属性面板在左上角，通常只占左上一角，
+    /// 居中的画板（宽度由高度限制时）左侧余量足够就不会碰到它——
+    /// 只有余量不足时才左右同时让位，依然居中。
+    fn fit_margins(&self, bounds: Bounds<Pixels>) -> (f32, f32, f32, f32) {
+        let (vw, vh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let props = self.tool != Tool::Pan || !self.selection.is_empty();
-        let left = if props { 176.0 } else { 40.0 };
+        let top = 96.0;
         let bottom = if self.chat_simple { 96.0 } else { 64.0 };
-        (left, 96.0, 40.0, bottom)
+        const SIDE: f32 = 40.0;
+        if !props {
+            return (SIDE, top, SIDE, bottom);
+        }
+        const PROPS_RIGHT: f32 = 164.0; // 面板左边 12 + 宽 148 + 缝 4
+        let doc = self.doc.bounds();
+        if let Some(s) =
+            crate::ui::view_transform::fit_scale(doc, vw - 2.0 * SIDE, vh - top - bottom)
+        {
+            let board_w = (s * doc.width()) as f32;
+            if (vw - board_w) / 2.0 >= PROPS_RIGHT {
+                return (SIDE, top, SIDE, bottom);
+            }
+        }
+        (PROPS_RIGHT, top, PROPS_RIGHT, bottom)
     }
 
     fn compute_fit_scale(&self, bounds: Bounds<Pixels>) -> f64 {
-        let (l, t, r, b) = self.fit_margins();
+        let (l, t, r, b) = self.fit_margins(bounds);
         crate::ui::view_transform::fit_scale(
             self.doc.bounds(),
             f32::from(bounds.size.width) - l - r,
@@ -419,7 +437,7 @@ impl Workspace {
         let (l, t, r, b) = if plain {
             (0.0, 0.0, 0.0, 0.0)
         } else {
-            self.fit_margins()
+            self.fit_margins(bounds)
         };
         self.view.fit_with_margins(
             self.doc.bounds(),
@@ -648,7 +666,7 @@ impl Workspace {
     /// 把画板拉回可视区（放不下时顶/左对齐，跑出时居中）。
     fn clamp_view(&mut self) {
         if let Some(b) = self.canvas_bounds {
-            let (l, t, _, _) = self.fit_margins();
+            let (l, t, _, _) = self.fit_margins(b);
             self.view.clamp_to(
                 self.doc.bounds(),
                 f32::from(b.size.width),
