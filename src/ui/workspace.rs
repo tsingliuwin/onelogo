@@ -469,9 +469,19 @@ impl Workspace {
                 self.drag = Some(Drag::Pan { last: ev.position });
             }
             MouseButton::Right => {
-                let _ = self.run(Command::Unfill { p }, window, cx);
+                // 画板外右键不做事（避免「不在画板内」报错提示）
+                if self.doc.bounds().contains(p) {
+                    let _ = self.run(Command::Unfill { p }, window, cx);
+                }
             }
-            MouseButton::Left if self.space_held || self.tool == Tool::Pan => {
+            // 空格 / 平移工具 / 画板外按下：拖动即平移。
+            // 画板外是背景，直接拖动比弹「不在画板内」提示自然得多。
+            MouseButton::Left
+                if self.space_held || self.tool == Tool::Pan || !self.doc.bounds().contains(p) =>
+            {
+                if self.tool == Tool::Select && !self.space_held {
+                    self.selection.clear();
+                }
                 self.drag = Some(Drag::Pan { last: ev.position });
             }
             MouseButton::Left => match self.tool {
