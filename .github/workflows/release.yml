@@ -116,9 +116,8 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          cd "target/${{ matrix.target }}/release"
-          zip -j "../../${{ matrix.archive }}" "${{ matrix.artifact }}"
-          cd ../..
+          # 从工作区根直接打包（不 cd：target/<triple>/release 有三级深，相对路径容易错位）
+          zip -j "${{ matrix.archive }}" "target/${{ matrix.target }}/release/${{ matrix.artifact }}"
           ls -la "${{ matrix.archive }}"
 
       - name: Package (Linux)
