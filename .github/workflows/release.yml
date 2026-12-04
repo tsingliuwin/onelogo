@@ -160,8 +160,9 @@ jobs:
           MINISIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.MINISIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          # Secret 存的是 base64 编码后的 minisign.key 文件内容（单行，无换行符问题）
-          echo "$MINISIGN_PRIVATE_KEY_B64" | base64 -d > minisign.key
+          # Secret 存的是 base64 编码后的 minisign.key 文件内容（单行，无换行符问题）。
+          # 用 python3 解码：Windows(Git Bash/GNU) 与 macOS(BSD) 的 base64 选项不兼容
+          echo "$MINISIGN_PRIVATE_KEY_B64" | python3 -c "import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read().strip()))" > minisign.key
           # 用与主构建相同的 target 目录，只补编签名 example
           cargo run --release --target ${{ matrix.target }} --example sign_release -- \
             "${{ matrix.archive }}" minisign.key "$MINISIGN_PRIVATE_KEY_PASSWORD"
