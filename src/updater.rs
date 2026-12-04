@@ -53,7 +53,15 @@ impl Manifest {
 pub fn platform_key() -> &'static str {
     "windows-x86_64"
 }
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn platform_key() -> &'static str {
+    "darwin-aarch64"
+}
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub fn platform_key() -> &'static str {
+    "darwin-x86_64"
+}
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn platform_key() -> &'static str {
     "unsupported"
 }
@@ -144,39 +152,47 @@ fn temp_sibling(target: &Path) -> PathBuf {
 /// Replace the running executable with the artifact, then restart.
 /// Does not return on success (process exits).
 pub fn apply(artifact: &Path) -> Result<(), String> {
-    apply_windows(artifact)?;
+    apply_from_zip(artifact)?;
     restart()?;
     std::process::exit(0);
 }
 
-#[cfg(target_os = "windows")]
-fn apply_windows(zip_path: &Path) -> Result<(), String> {
+/// 从更新包（zip，根目录下的平台二进制 onelogo / onelogo.exe）解出新程序并原地替换。
+/// Windows 与 macOS 通用：把正在运行的二进制改名让位 → 新的移入（两个平台都允许改名运行中的文件）。
+fn apply_from_zip(zip_path: &Path) -> Result<(), String> {
     let cur = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let new_exe = temp_sibling(&cur);
+    let new_bin = temp_sibling(&cur);
 
-    // Extract onelogo.exe from the zip
     let file = fs::File::open(zip_path).map_err(|e| format!("打开更新包失败：{e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("读取更新包失败：{e}"))?;
     let mut found = false;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("读取 zip 条目失败：{e}"))?;
         let name = entry.name().to_lowercase();
-        if name == "onelogo.exe" || (name.ends_with(".exe") && !name.contains('/')) {
+        // 更新包只含根目录下的主程序；不匹配子目录里的任何附带文件
+        if !name.contains('/') && (name == "onelogo" || name == "onelogo.exe") {
             let mut buf = Vec::new();
             std::io::Read::read_to_end(&mut entry, &mut buf)
-                .map_err(|e| format!("解压 exe 失败：{e}"))?;
-            fs::write(&new_exe, &buf).map_err(|e| format!("写入新 exe 失败：{e}"))?;
+                .map_err(|e| format!("解压主程序失败：{e}"))?;
+            fs::write(&new_bin, &buf).map_err(|e| format!("写入新程序失败：{e}"))?;
             found = true;
             break;
         }
     }
     drop(archive);
     if !found {
-        let _ = fs::remove_file(&new_exe);
-        return Err("onelogo.exe not found in update zip".into());
+        let _ = fs::remove_file(&new_bin);
+        return Err("更新包里找不到主程序（onelogo / onelogo.exe）".into());
+    }
+    // zip 不保留可执行位：Unix 上补回 0755
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("设置可执行权限失败：{e}"))?;
     }
 
-    // Swap: rename running exe aside, move new one in
+    // Swap: rename running binary aside, move new one in
     let old = {
         let mut s = cur.as_os_str().to_string_lossy().into_owned();
         s.push_str(".old");
@@ -185,17 +201,12 @@ fn apply_windows(zip_path: &Path) -> Result<(), String> {
     if old.exists() {
         let _ = fs::remove_file(&old);
     }
-    fs::rename(&cur, &old).map_err(|e| format!("重命名当前 exe 失败：{e}"))?;
-    if let Err(e) = fs::rename(&new_exe, &cur) {
+    fs::rename(&cur, &old).map_err(|e| format!("重命名当前程序失败：{e}"))?;
+    if let Err(e) = fs::rename(&new_bin, &cur) {
         let _ = fs::rename(&old, &cur);
-        return Err(format!("移动新 exe 失败：{e}"));
+        return Err(format!("移动新程序失败：{e}"));
     }
     Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-fn apply_windows(_artifact: &Path) -> Result<(), String> {
-    Err("auto-update is not implemented for this platform".into())
 }
 
 /// Spawn a new instance of the current executable (detached).
@@ -219,7 +230,6 @@ pub fn restart() -> Result<(), String> {
 
 /// Remove leftover `.old` files from a previous in-place update.
 pub fn cleanup_old() {
-    #[cfg(target_os = "windows")]
     if let Ok(exe) = std::env::current_exe() {
         let old = {
             let mut s = exe.as_os_str().to_string_lossy().into_owned();

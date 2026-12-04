@@ -1,4 +1,4 @@
-# OneLogo - automated release builds for Windows, with self-hosted
+# OneLogo - automated release builds for Windows/macOS/Linux, with self-hosted
 # auto-update artifacts (minisign-signed, uploaded to a CDN/R2, with a
 # latest.json manifest).
 #
@@ -15,6 +15,13 @@
 #   4. git tag v0.1.0 && git push github v0.1.0
 #   5. Actions build -> zips on the Releases page + signed updater artifacts
 #      + latest.json on the CDN. Running clients auto-update from latest.json.
+#
+# 平台矩阵随版本档位扩展（门槛常量在 setup 任务里改）：
+#   小版本 (patch)   仅 Windows
+#   中版本起          + macOS（aarch64）
+#   大版本起          + Linux（x86_64）
+# 平台只会增加不会减少：门槛之后的 patch 版本也带全部平台，
+# 保证已装用户始终能收到自动更新。
 
 name: Release
 
@@ -27,16 +34,55 @@ permissions:
   contents: write
 
 jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Compute build matrix from tag
+        id: matrix
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          # 门槛：版本 >= 该值才构建对应平台（只增不减）
+          MAC_SINCE="0.2.0"
+          LINUX_SINCE="1.0.0"
+          # ge VER SINCE: VER >= SINCE
+          ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+
+          MATRIX=$(jq -cn \
+            --arg os windows-latest \
+            --arg target x86_64-pc-windows-msvc \
+            --arg artifact onelogo.exe \
+            --arg archive "onelogo-${TAG}-win-x64.zip" \
+            '{os:$os, target:$target, artifact:$artifact, archive:$archive}')
+
+          if ge "$VERSION" "$MAC_SINCE"; then
+            MATRIX="$MATRIX,$(jq -cn \
+              --arg os macos-latest \
+              --arg target aarch64-apple-darwin \
+              --arg artifact onelogo \
+              --arg archive "onelogo-${TAG}-macos-aarch64.zip" \
+              '{os:$os, target:$target, artifact:$artifact, archive:$archive}')"
+          fi
+
+          if ge "$VERSION" "$LINUX_SINCE"; then
+            MATRIX="$MATRIX,$(jq -cn \
+              --arg os ubuntu-latest \
+              --arg target x86_64-unknown-linux-gnu \
+              --arg artifact onelogo \
+              --arg archive "onelogo-${TAG}-linux-x64.tar.gz" \
+              '{os:$os, target:$target, artifact:$artifact, archive:$archive}')"
+          fi
+
+          echo "matrix={\"include\":[$MATRIX]}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: setup
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: onelogo.exe
-            archive: onelogo-${{ github.ref_name }}-win-x64.zip
-            updater_archive: onelogo-${{ github.ref_name }}-win-x64.zip
+      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -65,6 +111,22 @@ jobs:
           Compress-Archive `
             -Path target/${{ matrix.target }}/release/${{ matrix.artifact }} `
             -DestinationPath ${{ matrix.archive }}
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cd "target/${{ matrix.target }}/release"
+          zip -j "../../${{ matrix.archive }}" "${{ matrix.artifact }}"
+          cd ../..
+          ls -la "${{ matrix.archive }}"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.artifact }}"
+          ls -la "${{ matrix.archive }}"
 
       - name: Build installer (Windows)
         if: runner.os == 'Windows'
@@ -100,7 +162,9 @@ jobs:
           set -euo pipefail
           # Secret 存的是 base64 编码后的 minisign.key 文件内容（单行，无换行符问题）
           echo "$MINISIGN_PRIVATE_KEY_B64" | base64 -d > minisign.key
-          cargo run --release --example sign_release -- "${{ matrix.updater_archive }}" minisign.key "$MINISIGN_PRIVATE_KEY_PASSWORD"
+          # 用与主构建相同的 target 目录，只补编签名 example
+          cargo run --release --target ${{ matrix.target }} --example sign_release -- \
+            "${{ matrix.archive }}" minisign.key "$MINISIGN_PRIVATE_KEY_PASSWORD"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -108,8 +172,7 @@ jobs:
           name: build-${{ matrix.target }}
           path: |
             ${{ matrix.archive }}
-            ${{ matrix.updater_archive }}
-            ${{ matrix.updater_archive }}.sig
+            ${{ matrix.archive }}.sig
             onelogo-*-setup.exe
 
   release:
@@ -151,7 +214,7 @@ jobs:
         run: |
           set -euo pipefail
           cd artifacts
-          for f in onelogo-*.zip onelogo-*.sig onelogo-*-setup.exe; do
+          for f in onelogo-*.zip onelogo-*.sig onelogo-*.tar.gz onelogo-*-setup.exe; do
             [ -e "$f" ] || continue
             aws s3 cp "$f" "s3://$R2_BUCKET/$PRODUCT_DIR/$f" --endpoint-url "$R2_ENDPOINT" \
               --cache-control "public, max-age=31536000, immutable"
@@ -174,6 +237,8 @@ jobs:
           const product = process.env.PRODUCT_DIR;
           const specs = [
             { re: /-win-x64\.zip$/, platform: "windows-x86_64" },
+            { re: /-macos-aarch64\.zip$/, platform: "darwin-aarch64" },
+            { re: /-linux-x64\.tar\.gz$/, platform: "linux-x86_64" },
           ];
           const platforms = {};
           for (const file of fs.readdirSync("artifacts")) {
@@ -212,6 +277,7 @@ jobs:
           files: |
             artifacts/*.zip
             artifacts/*.sig
+            artifacts/*.tar.gz
             artifacts/*-setup.exe
             latest.json
           body: ${{ steps.changelog.outputs.body }}
