@@ -176,20 +176,34 @@ pub fn unique_subdir_name(dir: &Path, base: &str) -> PathBuf {
     candidate
 }
 
-/// 把文档渲染成不透明背景的方形缩略图。
+/// 把文档渲染成方形缩略图。文档自带的背景色如实显示（它影响导出）；
+/// 透明背景保持真透明（面板行底透出来，不再铺棋盘格）。
 pub fn thumbnail(doc: &Document, size: u32) -> Option<RgbaImage> {
     // 没有任何填色时画辅助线，否则缩略图是一片空白
     let opts = RenderOptions {
         width: size,
         height: size,
-        background: Some(doc.artboard.background.unwrap_or(crate::color::Rgb::WHITE)),
+        background: doc.artboard.background,
         guides: doc.filled_face_count() == 0,
         guide_color: crate::color::Rgb::new(0x9A_A0_A6),
         guide_width: 1.0,
     };
     let pixmap = render(&doc.arrangement, |i| doc.fill_color_of_face(i), &opts);
-    // 不透明背景下预乘 alpha 与直通 alpha 相同
-    RgbaImage::from_raw(size, size, pixmap.data().to_vec())
+    let mut data = pixmap.data().to_vec();
+    if doc.artboard.background.is_none() {
+        // tiny-skia 输出预乘 alpha；RenderImage 按直通 alpha 解释——
+        // 透明底时填色边缘是半透明像素，还原成直通避免边缘发暗
+        for px in data.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            if a == 0 || a == 255 {
+                continue;
+            }
+            for c in px.iter_mut().take(3) {
+                *c = ((*c as u32 * 255 / a).min(255)) as u8;
+            }
+        }
+    }
+    RgbaImage::from_raw(size, size, data)
 }
 
 /// 文件夹的显示名：路径末段，根目录则显示完整路径。

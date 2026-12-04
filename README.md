@@ -1,3 +1,5 @@
+<p align="center"><img src="logo.png" width="160" alt="OneLogo"></p>
+
 # OneLogo
 
 用「古法构图」设计 logo 的桌面工具：在画板上画圆、直线、正多边形、矩形等**构建图形**，

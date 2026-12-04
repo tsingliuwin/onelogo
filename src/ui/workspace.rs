@@ -79,7 +79,10 @@ pub struct Workspace {
     pub history: History,
     pub view: CanvasView,
     pub tool: Tool,
-    pub color: Rgb,
+    /// 当前填色；None = 无填充（选中后点击区域清除填充，S 键批量清相似区域）。
+    pub color: Option<Rgb>,
+    /// 背景预览（仅画布视图）：Original = 原样（跟随文档背景色）；切换文档时重置。
+    pub bg_preview: crate::ui::painter::BgPreview,
     pub show_guides: bool,
     pub selection: Vec<ShapeId>,
     pub hover_face: Option<usize>,
@@ -204,7 +207,9 @@ impl Workspace {
             history: History::new(200),
             view: CanvasView::new(),
             tool: Tool::Select,
-            color: Rgb::new(0x1F_6F_EB),
+            // 默认填色：无填充（透明）——logo 设计以留白为常态，先看再填
+            color: None,
+            bg_preview: crate::ui::painter::BgPreview::Original,
             show_guides: true,
             selection: Vec::new(),
             hover_face: None,
@@ -242,6 +247,12 @@ impl Workspace {
             entity.update(cx, |ws, cx| ws.apply_theme(window, cx));
         });
         ws._subs.push(appearance_sub);
+        // 启动恢复：默认打开上次的 logo（文档、会话历史、选中行一并恢复）
+        if let Some(path) = ws.app_state.last_opened.clone().filter(|p| p.exists()) {
+            ws.open_path(&path, window, cx);
+            // 打开前只是占位样例，不作为可撤销状态
+            ws.history = History::new(200);
+        }
         ws
     }
 
@@ -262,6 +273,8 @@ impl Workspace {
             Ok(o) if o.changed() => {
                 self.history.record(before);
                 self.dirty = true;
+                // 画布变了（填色/背景色等），文件面板缩略图实时跟上
+                self.refresh_current_thumb();
             }
             Ok(_) => {}
             Err(e) => window.push_notification(Notification::error(e.clone()), cx),
@@ -412,14 +425,11 @@ impl Workspace {
     /// 只有余量不足时才左右同时让位，依然居中。
     fn fit_margins(&self, bounds: Bounds<Pixels>) -> (f32, f32, f32, f32) {
         let (vw, vh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let props = self.tool != Tool::Pan || !self.selection.is_empty();
         let top = 96.0;
         let bottom = if self.chat_simple { 96.0 } else { 64.0 };
         const SIDE: f32 = 40.0;
-        if !props {
-            return (SIDE, top, SIDE, bottom);
-        }
-        const PROPS_RIGHT: f32 = 164.0; // 面板左边 12 + 宽 148 + 缝 4
+        // 属性卡常显（至少有背景色/背景预览节）
+        const PROPS_RIGHT: f32 = 190.0; // 面板左边 12 + 宽 146 + 缝 32
         let doc = self.doc.bounds();
         if let Some(s) =
             crate::ui::view_transform::fit_scale(doc, vw - 2.0 * SIDE, vh - top - bottom)
@@ -514,7 +524,15 @@ impl Workspace {
                         });
                     } else {
                         self.selection.clear();
-                        let _ = self.run(Command::ToggleFill { p, color: self.color }, window, cx);
+                        // 选色点击 = 上色/改色；无填充点击 = 清除（右键也始终是清除）
+                        match self.color {
+                            Some(color) => {
+                                let _ = self.run(Command::SetFillColor { p, color }, window, cx);
+                            }
+                            None => {
+                                let _ = self.run(Command::Unfill { p }, window, cx);
+                            }
+                        }
                     }
                 }
                 Tool::Circle | Tool::Line | Tool::Polygon | Tool::Rect => {
@@ -639,6 +657,7 @@ impl Workspace {
             self.dirty = true;
             self.hover_face = None;
             self.sync_selection();
+            self.refresh_current_thumb();
             cx.notify();
         }
     }
@@ -649,6 +668,7 @@ impl Workspace {
             self.dirty = true;
             self.hover_face = None;
             self.sync_selection();
+            self.refresh_current_thumb();
             cx.notify();
         }
     }
@@ -719,7 +739,7 @@ impl Workspace {
         let Some(p) = self.mouse_doc else {
             return;
         };
-        let _ = self.run(Command::FillSimilar { p, color: Some(self.color) }, window, cx);
+        let _ = self.run(Command::FillSimilar { p, color: self.color }, window, cx);
     }
 
     pub fn insert_pattern(&mut self, pat: crate::model::templates::Pattern, window: &mut Window, cx: &mut Context<Self>) {
@@ -734,6 +754,7 @@ impl Workspace {
             self.history.record(self.doc.clone());
         }
         self.doc = Document::new(Default::default());
+        self.bg_preview = crate::ui::painter::BgPreview::Original;
         self.selection.clear();
         self.hover_face = None;
         self.file_path = None;
@@ -787,6 +808,7 @@ impl Workspace {
         match project::save(&self.doc, &path) {
             Ok(()) => {
                 self.file_path = Some(path.clone());
+                self.remember_current_file(&path);
                 self.dirty = false;
                 self.chat_status.remove(&path);
                 self.draft_dir = None; // 落盘后就是真实文件，不再是草稿
@@ -983,6 +1005,7 @@ impl Workspace {
             hover_face: self.hover_face,
             selected: self.selection.clone(),
             show_guides: self.show_guides,
+            bg_preview: self.bg_preview,
             rubber: match &self.drag {
                 Some(Drag::Draw { start, cur }) => {
                     rubber_geom(self.tool, *start, *cur, self.polygon_sides, false)
@@ -990,6 +1013,11 @@ impl Workspace {
                 _ => None,
             },
             canvas_bg: theme.sidebar,
+            // 悬停预览：选色显示该色；无填充 = 擦除预览（悬停面不画填充露出底）
+            hover_fill: self.color.map(|c| {
+                let [r, g, b, a] = c.to_rgba();
+                Rgba { r, g, b, a }
+            }),
             guide: if dark {
                 Rgba { r: 0.49, g: 0.70, b: 1.0, a: 0.85 }
             } else {

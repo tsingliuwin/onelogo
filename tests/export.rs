@@ -20,7 +20,8 @@ fn svg_uses_exact_arcs_and_groups_by_color() {
     // 按颜色分组：三种填色 → 三条 path
     assert_eq!(text.matches("<path fill=").count(), 3, "{text}");
     assert!(text.contains("fill=\"#1F6FEB\"") && text.contains("fill=\"#F2BD1B\"") && text.contains("fill=\"#1E2A3A\""));
-    assert!(text.contains("<rect"), "background rect");
+    // logo 默认透明背景：不输出背景矩形
+    assert!(!text.contains("<rect"), "transparent background: no rect");
     assert!(!text.contains("id=\"guides\""), "no guides by default");
 
     // 可选辅助线图层
@@ -46,6 +47,44 @@ fn png_renders_at_requested_width() {
     let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
     let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
     assert_eq!((w, h), (320, 320));
+}
+
+#[test]
+fn logo_background_is_transparent_by_default() {
+    use onelogo::color::Rgb;
+    use onelogo::export::RenderOptions;
+    use onelogo::geometry::Pt;
+    use onelogo::model::{Command, Document, ShapeGeom};
+
+    // 新文档默认透明（logo 的常规预期）
+    let mut doc = Document::new(Default::default());
+    assert!(doc.artboard.background.is_none(), "logo 默认透明背景");
+    doc.execute(Command::AddShape(ShapeGeom::circle(Pt::new(512.0, 512.0), 300.0))).unwrap();
+    doc.execute(Command::ToggleFill { p: Pt::new(512.0, 512.0), color: Rgb::new(0x1F_6F_EB) }).unwrap();
+
+    // SVG：透明背景不输出背景矩形
+    let svg = document_svg(&doc);
+    assert!(!svg.contains("<rect"), "transparent background: no rect, got {svg}");
+
+    // PNG：透明底（角落全透明）+ 填充内容（中心不透明）
+    let px = onelogo::export::render(&doc.arrangement, |i| doc.fill_color_of_face(i), &RenderOptions {
+        width: 64,
+        height: 64,
+        background: doc.artboard.background,
+        guides: false,
+        guide_color: Rgb::new(0x9A_A0_A6),
+        guide_width: 1.0,
+    });
+    let corner = px.pixel(0, 0).expect("corner pixel");
+    assert_eq!(corner.alpha(), 0, "透明背景的角落应为全透明");
+    let center = px.pixel(32, 32).expect("center pixel");
+    assert_eq!(center.alpha(), 255);
+    assert_eq!((center.red(), center.green(), center.blue()), (0x1F, 0x6F, 0xEB));
+
+    // 显式设置背景后（用户或模型明确要求时）导出带底色
+    doc.execute(Command::SetBackground(Some(Rgb::new(0x1B_2A_4A)))).unwrap();
+    let svg = document_svg(&doc);
+    assert!(svg.contains("<rect") && svg.contains("fill=\"#1B2A4A\""), "explicit background exported: {svg}");
 }
 
 #[test]

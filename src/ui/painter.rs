@@ -7,12 +7,28 @@ use crate::model::{Document, ShapeGeom, ShapeId};
 use gpui_kit::*;
 use std::f64::consts::PI;
 
+/// 背景预览状态（画布底色的临时覆盖，不写入文档）：
+/// [`Self::Original`] 未预览 = 原样（跟随文档背景色，无则透明棋盘格）；
+/// [`Self::Transparent`] 预览透明（强制棋盘格）；
+/// [`Self::Color`] 预览指定色。背景预览由色卡 hover 触发，离开即回原样。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BgPreview {
+    Original,
+    Transparent,
+    Color(Rgb),
+}
+
 pub struct PaintOptions {
     pub hover_face: Option<usize>,
     pub selected: Vec<ShapeId>,
     pub show_guides: bool,
     /// 正在绘制的橡皮筋图形。
     pub rubber: Option<ShapeGeom>,
+    /// 背景预览（仅画布视图，不写入文档、不影响导出）。
+    pub bg_preview: BgPreview,
+    /// 悬停区域的预览：Some = 当前选中色（满不透明，所见即将所得）；
+    /// None = 无填充选中，悬停面按擦除预览（不画填充，露出画布底）。
+    pub hover_fill: Option<Rgba>,
     /// 画板外区域的底色。
     pub canvas_bg: Hsla,
     pub guide: Rgba,
@@ -130,8 +146,16 @@ fn paint_inner(
     // 画板阴影与底色
     let shadow = artboard.dilate(px(3.0));
     window.paint_quad(fill(shadow, Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.18 }));
-    let bg = doc.artboard.background.unwrap_or(Rgb::WHITE);
-    window.paint_quad(fill(artboard, rgba(bg)));
+    // 画布底色：未预览（原样）跟随文档背景色；透明画棋盘格
+    let backdrop = match opts.bg_preview {
+        BgPreview::Original => doc.artboard.background,
+        BgPreview::Transparent => None,
+        BgPreview::Color(c) => Some(c),
+    };
+    match backdrop {
+        Some(bg) => window.paint_quad(fill(artboard, rgba(bg))),
+        None => paint_checkerboard(window, artboard),
+    }
 
     let mask = Some(ContentMask { bounds: artboard });
     window.with_content_mask(mask, |window| {
@@ -148,6 +172,10 @@ fn paint_inner(
         for (color, ids) in groups {
             let mut sink = GpuiSink::fill(view);
             for &i in &ids {
+                // 无填充悬停：该面按擦除预览——不画填充，露出画布底（透明即透明）
+                if opts.hover_fill.is_none() && opts.hover_face == Some(i) {
+                    continue;
+                }
                 emit_face(&doc.arrangement.faces[i], &doc.arrangement.pieces, &mut sink);
             }
             if let Some(path) = sink.build() {
@@ -155,12 +183,12 @@ fn paint_inner(
             }
         }
 
-        // 悬停高亮
-        if let Some(i) = opts.hover_face {
+        // 悬停预览：选色时显示即将填上的颜色
+        if let (Some(i), Some(c)) = (opts.hover_face, opts.hover_fill) {
             let mut sink = GpuiSink::fill(view);
             emit_face(&doc.arrangement.faces[i], &doc.arrangement.pieces, &mut sink);
             if let Some(path) = sink.build() {
-                window.paint_path(path, opts.accent.opacity(0.35));
+                window.paint_path(path, c);
             }
         }
 
@@ -205,4 +233,36 @@ pub fn stroke_curves(curves: &[Curve], view: ToPx, width: f32) -> Option<Path> {
         emit_open(*cv, &mut sink);
     }
     sink.build()
+}
+
+/// 透明背景的棋盘格指示（设计师通用约定：格纹 = 此处透明）。
+/// 白底铺一层，再画半数灰格，格子在屏幕上恒定 12px（不随缩放变化）。
+fn paint_checkerboard(window: &mut Window, b: Bounds<Pixels>) {
+    window.paint_quad(fill(b, rgba(Rgb::WHITE)));
+    const CELL: f32 = 12.0;
+    let gray = rgba(Rgb::new(0xE2_E2_E2));
+    let (x0, y0) = (b.origin.x.as_f32(), b.origin.y.as_f32());
+    let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
+    let cols = (w / CELL).ceil() as usize;
+    let rows = (h / CELL).ceil() as usize;
+    for r in 0..rows {
+        for c in 0..cols {
+            if (r + c) % 2 == 1 {
+                let x = x0 + c as f32 * CELL;
+                let y = y0 + r as f32 * CELL;
+                let cw = CELL.min(x0 + w - x);
+                let ch = CELL.min(y0 + h - y);
+                if cw <= 0.0 || ch <= 0.0 {
+                    continue;
+                }
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(px(x), px(y)),
+                        size: size(px(cw), px(ch)),
+                    },
+                    gray,
+                ));
+            }
+        }
+    }
 }

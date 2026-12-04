@@ -353,6 +353,8 @@ impl Workspace {
                 self.hover_face = None;
                 self.hover_shape = None;
                 self.sync_selection();
+                // 文件面板缩略图实时跟上（不等回合结束自动保存）
+                self.refresh_current_thumb();
             }
             if finished {
                 let errored = matches!(ev, AgentEvent::Error(_));

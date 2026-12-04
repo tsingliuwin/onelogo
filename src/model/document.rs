@@ -20,7 +20,8 @@ impl Default for Artboard {
         Artboard {
             w: 1024.0,
             h: 1024.0,
-            background: Some(Rgb::WHITE),
+            // logo 默认透明背景（导出无底色）；预览背景由画布控件负责
+            background: None,
         }
     }
 }

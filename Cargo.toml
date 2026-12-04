@@ -1,6 +1,6 @@
 [package]
 name = "onelogo"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Geometric-construction logo design tool with an AI agent (Rust + GPUI Kit)"
 
@@ -27,6 +27,10 @@ zip = "2"
 # `minisign-verify` (a normal dep above). Dev-only so it never ships in a
 # release binary.
 minisign = "0.9.1"
+
+[build-dependencies]
+# 把 assets/icon.ico 嵌入 exe（build.rs；仅 Windows 目标实际生效）
+winresource = "0.1"
 
 # Recommended by gpui-kit.com/docs/installation: keep the UI stack optimized in
 # dev builds so the app is responsive; only our own crate stays at opt-level 0.

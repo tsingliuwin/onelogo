@@ -31,6 +31,9 @@ pub struct Settings {
     /// 对话面板简易模式：画布下方悬浮胶囊输入框，而不是右侧整栏。
     #[serde(default)]
     pub chat_simple: bool,
+    /// 上次打开的 logo：启动时直接恢复它（含会话历史）。
+    #[serde(default)]
+    pub last_opened: Option<PathBuf>,
     /// 外观：浅色 / 深色 / 跟随系统。默认浅色，和之前的Behavior一致。
     #[serde(default)]
     pub theme: ThemeSetting,
@@ -55,6 +58,7 @@ impl Default for Settings {
             workspaces: vec![files::default_dir()],
             show_files: true,
             chat_simple: false,
+            last_opened: None,
             theme: ThemeSetting::Light,
         }
     }

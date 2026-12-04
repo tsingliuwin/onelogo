@@ -47,6 +47,17 @@ pub struct WsTree {
     pub items: Vec<TreeItem>,
 }
 
+/// 递归更新树里指定文件的缩略图。
+fn update_tree_thumb(items: &mut [TreeItem], path: &Path, thumb: Option<Arc<RenderImage>>) {
+    for item in items.iter_mut() {
+        match item {
+            TreeItem::File(f) if f.path == path => f.thumb = thumb.clone(),
+            TreeItem::Folder { children, .. } => update_tree_thumb(children, path, thumb.clone()),
+            _ => {}
+        }
+    }
+}
+
 /// 行内操作按钮：平时不可见，鼠标悬停所在行（该行用 `.group(group)` 标记）时才显示。
 /// 隐藏时元素不绘制也不响应点击，但保留布局位置，行宽不会跳动。
 fn hover_actions(group: SharedString, buttons: Vec<AnyElement>) -> impl IntoElement {
@@ -58,6 +69,18 @@ fn hover_actions(group: SharedString, buttons: Vec<AnyElement>) -> impl IntoElem
         .invisible()
         .group_hover(group, |this| this.visible())
         .children(buttons)
+}
+
+/// 文档 → 可渲染缩略图（BGRA 交换 + RenderImage 包装，供文件面板显示）。
+pub fn doc_thumb(doc: &Document, size: u32) -> Option<Arc<RenderImage>> {
+    files::thumbnail(doc, size).map(|mut rgba| {
+        // RenderImage 要求数据是 BGRA（Windows 的图集纹理是 B8G8R8A8）；
+        // tiny-skia 输出的是 RGBA，上传前交换 R/B，否则缩略图红蓝互换
+        for px in rgba.pixels_mut() {
+            px.0.swap(0, 2);
+        }
+        Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
+    })
 }
 
 pub fn to_tree(nodes: Vec<FileNode>) -> Vec<TreeItem> {
@@ -82,19 +105,21 @@ pub fn to_tree(nodes: Vec<FileNode>) -> Vec<TreeItem> {
                 modified,
                 thumb,
                 ..
-            } => TreeItem::File(FileItem {
-                path,
-                name,
-                modified,
-                // RenderImage 要求数据是 BGRA（Windows 的图集纹理是 B8G8R8A8）；
-                // tiny-skia 输出的是 RGBA，上传前交换 R/B，否则缩略图红蓝互换
-                thumb: thumb.map(|mut rgba| {
+            } => {
+                // 已在扫描时转好；这里沿用磁盘版本
+                let thumb = thumb.map(|mut rgba| {
                     for px in rgba.pixels_mut() {
                         px.0.swap(0, 2);
                     }
                     Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
-                }),
-            }),
+                });
+                TreeItem::File(FileItem {
+                    path,
+                    name,
+                    modified,
+                    thumb,
+                })
+            }
         })
         .collect()
 }
@@ -116,6 +141,8 @@ pub struct AppState {
     pub show_files: bool,
     /// 对话面板简易模式。
     pub chat_simple: bool,
+    /// 上次打开的 logo：启动时恢复。
+    pub last_opened: Option<PathBuf>,
 }
 
 impl AppState {
@@ -125,6 +152,7 @@ impl AppState {
             workspaces: s.workspaces,
             show_files: s.show_files,
             chat_simple: s.chat_simple,
+            last_opened: s.last_opened,
         }
     }
 
@@ -134,6 +162,7 @@ impl AppState {
         s.workspaces = self.workspaces.clone();
         s.show_files = self.show_files;
         s.chat_simple = self.chat_simple;
+        s.last_opened = self.last_opened.clone();
         s.save();
     }
 }
@@ -168,6 +197,26 @@ impl Workspace {
                 items: to_tree(files::list_tree(root, THUMB_SIZE)),
             })
             .collect();
+    }
+
+    /// 记住当前文件（下次启动直接恢复；变化了才写盘）。
+    pub fn remember_current_file(&mut self, path: &Path) {
+        if self.app_state.last_opened.as_deref() != Some(path) {
+            self.app_state.last_opened = Some(path.to_path_buf());
+            self.app_state.save();
+        }
+    }
+
+    /// 当前文档变化时实时刷新文件面板里该文件的缩略图（不等保存重扫磁盘）。
+    /// 画布上看到的（填色、背景色等）与面板缩略图保持一致。
+    pub fn refresh_current_thumb(&mut self) {
+        let Some(path) = self.file_path.clone() else {
+            return; // 草稿未落盘，面板里没有对应行
+        };
+        let thumb = doc_thumb(&self.doc, THUMB_SIZE);
+        for tree in &mut self.trees {
+            update_tree_thumb(&mut tree.items, &path, thumb.clone());
+        }
     }
 
     /// 添加一个工作区（已存在时刷新）。新根默认展开。
@@ -226,6 +275,8 @@ impl Workspace {
                     self.history.record(self.doc.clone());
                 }
                 self.doc = doc;
+                // 切换文档：背景预览回到原样（跟随文档背景色）
+                self.bg_preview = crate::ui::painter::BgPreview::Original;
                 // 会话：优先 sessions 目录；为空且旧文档带 chat 键 → 迁移
                 let mut session = session_store::load(path);
                 if session.summary.is_none() && session.messages.is_empty() && !legacy_chat.is_empty() {
@@ -237,6 +288,7 @@ impl Workspace {
                 // 展示用完整历史 + 压缩分隔线，不受压缩影响
                 self.chat = crate::ui::chat::items_from_display(&session.display, &session.dividers);
                 self.file_path = Some(path.to_path_buf());
+                self.remember_current_file(path);
                 self.draft_dir = None;
                 self.auto_save = false;
                 self.selection.clear();
@@ -275,6 +327,7 @@ impl Workspace {
         // 当前文件的对话还在跑：转入后台继续
         self.stash_active_run();
         self.doc = Document::new(Default::default());
+        self.bg_preview = crate::ui::painter::BgPreview::Original;
         self.history = History::new(200);
         self.chat.clear();
         self.chat_messages.clear();
