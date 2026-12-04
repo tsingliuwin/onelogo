@@ -17,6 +17,11 @@
 !ifndef EXEPATH
   !define EXEPATH "onelogo.exe"
 !endif
+; 图标：CI 用 /DICONPATH 传仓库根的绝对路径（makensis 默认把工作目录切到本脚本
+; 所在的 installer/，相对路径 assets/... 会找不到）；本地默认相对脚本回上级。
+!ifndef ICONPATH
+  !define ICONPATH "..\assets\icon.ico"
+!endif
 
 !define APPNAME "OneLogo"
 !define EXE     "onelogo.exe"
@@ -28,8 +33,8 @@ Name "${APPNAME} ${VERSION}"
   !define OUTFILE "onelogo-${TAG}-win-x64-setup.exe"
 !endif
 OutFile "${OUTFILE}"
-; 安装器图标：仓库根的 assets/icon.ico（CI 从仓库根运行 makensis）
-Icon "assets/icon.ico"
+; 安装器图标
+Icon "${ICONPATH}"
 
 ; Per-user install: no admin elevation, writable by the user (auto-updater
 ; needs write access to the install directory).

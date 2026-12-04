@@ -81,11 +81,13 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           EXEPATH=$(cygpath -w "$(pwd)/target/${{ matrix.target }}/release/${{ matrix.artifact }}")
           OUTFILE=$(cygpath -w "$(pwd)/onelogo-${GITHUB_REF_NAME}-win-x64-setup.exe")
+          ICONPATH=$(cygpath -w "$(pwd)/assets/icon.ico")
           makensis -V2 \
             "/DVERSION=$VERSION" \
             "/DTAG=${GITHUB_REF_NAME}" \
             "/DEXEPATH=$EXEPATH" \
             "/DOUTFILE=$OUTFILE" \
+            "/DICONPATH=$ICONPATH" \
             installer/installer.nsi
           ls -la "onelogo-${GITHUB_REF_NAME}-win-x64-setup.exe"
 
