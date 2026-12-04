@@ -3,6 +3,7 @@ name = "onelogo"
 version = "0.2.0"
 edition = "2024"
 description = "Geometric-construction logo design tool with an AI agent (Rust + GPUI Kit)"
+license = "AGPL-3.0"
 
 [dependencies]
 dirs = "7.0.0"
