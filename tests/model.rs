@@ -97,7 +97,7 @@ fn fill_similar_covers_symmetric_twins() {
     let out = doc
         .execute(Command::FillSimilar {
             p: target,
-            color: Rgb::new(0x1F_6F_EB),
+            color: Some(Rgb::new(0x1F_6F_EB)),
         })
         .unwrap();
     match out {
@@ -105,6 +105,71 @@ fn fill_similar_covers_symmetric_twins() {
         other => panic!("unexpected outcome {other:?}"),
     }
     assert!(doc.filled_face_count() > 1);
+}
+
+#[test]
+fn fill_similar_recolors_filled_faces() {
+    // 回归：旧实现对已填色区域静默跳过（filled:0），模型被迫逐个 set_fill_color
+    let mut doc = board();
+    doc.execute(Command::AddPattern(Pattern::OverlappingCircles {
+        c: c(500.0, 500.0),
+        r: 100.0,
+        cols: 3,
+        rows: 3,
+    }))
+    .unwrap();
+    let target = doc.arrangement.faces.iter().find(|f| f.depth == 2).expect("depth-2 face").sample;
+    let face = doc.face_at(target).unwrap();
+    // 目标面先填 navy
+    doc.execute(Command::ToggleFill { p: target, color: Rgb::new(0x1E_2A_3A) }).unwrap();
+    assert_eq!(doc.fill_color_of_face(face), Some(Rgb::new(0x1E_2A_3A)));
+
+    // fill_similar 统一改金色：目标面自身必须被改色
+    let out = doc
+        .execute(Command::FillSimilar {
+            p: target,
+            color: Some(Rgb::new(0xF5_A6_23)),
+        })
+        .unwrap();
+    match out {
+        onelogo::model::Outcome::FilledFaces(n) => assert!(n >= 1, "changed {n} faces"),
+        other => panic!("unexpected outcome {other:?}"),
+    }
+    assert_eq!(doc.fill_color_of_face(face), Some(Rgb::new(0xF5_A6_23)), "已填色区域应被统一改色");
+}
+
+#[test]
+fn fill_similar_unfill_with_null() {
+    let mut doc = board();
+    doc.execute(Command::AddPattern(Pattern::OverlappingCircles {
+        c: c(500.0, 500.0),
+        r: 100.0,
+        cols: 3,
+        rows: 3,
+    }))
+    .unwrap();
+    let target = doc.arrangement.faces.iter().find(|f| f.depth == 2).expect("depth-2 face").sample;
+    let face = doc.face_at(target).unwrap();
+    doc.execute(Command::FillSimilar {
+        p: target,
+        color: Some(Rgb::new(0x1F_6F_EB)),
+    })
+    .unwrap();
+    assert!(doc.fill_color_of_face(face).is_some());
+
+    // color: None 取消所有相似区域的填充
+    let out = doc
+        .execute(Command::FillSimilar { p: target, color: None })
+        .unwrap();
+    match out {
+        onelogo::model::Outcome::FilledFaces(n) => assert!(n >= 1, "cleared {n} faces"),
+        other => panic!("unexpected outcome {other:?}"),
+    }
+    assert!(doc.fill_color_of_face(face).is_none(), "目标面应已取消填充");
+
+    // 本来就未填：应为 Noop，不进撤销栈
+    let out = doc.execute(Command::FillSimilar { p: target, color: None }).unwrap();
+    assert_eq!(out, onelogo::model::Outcome::Noop);
 }
 
 #[test]

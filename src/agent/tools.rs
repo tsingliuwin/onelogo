@@ -105,8 +105,8 @@ pub fn schemas() -> Value {
         tool("set_fill_color", "修改包含点 (x, y) 的区域的颜色；若未填充则直接填充。", obj(
             merge(vec![xy("区域内的点"), json!({ "color": color("新颜色") })]),
             &["x", "y", "color"])),
-        tool("fill_similar", "给与包含点 (x, y) 的区域几何相似的所有区域（图案中的对称副本）填同一颜色。", obj(
-            merge(vec![xy("区域内的点"), json!({ "color": color("填充色") })]),
+        tool("fill_similar", "把与包含点 (x, y) 的区域几何相似的所有区域（含自身，即图案中的对称副本）统一设为同一颜色：未填充的填充，已填充的改色。color 为 null 时取消这些区域的填充。", obj(
+            merge(vec![xy("区域内的点"), json!({ "color": { "type": ["string", "null"], "description": "目标颜色，null 表示取消填充" } })]),
             &["x", "y", "color"])),
         tool("set_background", "设置画板背景色。", obj(json!({
             "color": { "type": ["string", "null"], "description": "背景色，null 表示透明" }
@@ -385,10 +385,16 @@ fn execute_named(doc: &mut Document, name: &str, args: &Value) -> Result<Value, 
         }
         "fill_similar" => {
             let p = face_point(args);
-            let color = color_arg(args, "color")?;
+            // color 必须显式给出：字符串 = 统一设色，null = 取消填充（省略视为参数错误）
+            let color = match args.get("color") {
+                Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(parse_color(s)?),
+                None => return Err(missing("color")),
+                Some(_) => return Err("参数 `color` 应为颜色字符串或 null".into()),
+            };
             match doc.execute(Command::FillSimilar { p, color })? {
-                Outcome::FilledFaces(n) => Ok(json!({ "ok": true, "filled": n })),
-                _ => Ok(json!({ "ok": true, "filled": 0 })),
+                Outcome::FilledFaces(n) => Ok(json!({ "ok": true, "changed": n })),
+                _ => Ok(json!({ "ok": true, "changed": 0, "note": "相似区域均已是目标状态" })),
             }
         }
         "set_background" => {

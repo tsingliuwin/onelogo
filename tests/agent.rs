@@ -158,7 +158,12 @@ fn tools_cover_the_workflow() {
     assert_eq!(doc.filled_face_count(), 1);
 
     let similar = tools::execute(&mut doc, &call("fill_similar", json!({"x":x,"y":y,"color":"gold"}))).unwrap();
-    assert!(similar["filled"].as_u64().unwrap() >= 1);
+    assert!(similar["changed"].as_u64().unwrap() >= 1);
+    // 回归：fill_similar 对已填色区域不再静默跳过，已填 navy 的区域被统一改成 gold
+    assert_eq!(
+        doc.fill_color_of_face(doc.face_at(onelogo::geometry::Pt::new(x, y)).unwrap()),
+        Some(tools::parse_color("gold").unwrap())
+    );
 
     let preview = tools::execute(&mut doc, &call("preview", json!({}))).unwrap();
     let grid = preview["grid"].as_str().unwrap();
@@ -166,6 +171,12 @@ fn tools_cover_the_workflow() {
     assert!(grid.lines().all(|l| l.chars().count() == 40));
     assert!(grid.contains('A'));
     assert!(preview["legend"].as_str().unwrap().contains("=#"));
+
+    // color null：一次取消所有相似区域的填充；省略 color 视为参数错误
+    let unfilled = tools::execute(&mut doc, &call("fill_similar", json!({"x":x,"y":y,"color":null}))).unwrap();
+    assert!(unfilled["changed"].as_u64().unwrap() >= 1);
+    assert_eq!(doc.fill_color_of_face(doc.face_at(onelogo::geometry::Pt::new(x, y)).unwrap()), None);
+    assert!(tools::execute(&mut doc, &call("fill_similar", json!({"x":x,"y":y}))).is_err());
 
     let listed = tools::execute(&mut doc, &call("list_shapes", json!({}))).unwrap();
     assert_eq!(listed.as_array().unwrap().len(), 9);

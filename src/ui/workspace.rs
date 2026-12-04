@@ -719,7 +719,7 @@ impl Workspace {
         let Some(p) = self.mouse_doc else {
             return;
         };
-        let _ = self.run(Command::FillSimilar { p, color: self.color }, window, cx);
+        let _ = self.run(Command::FillSimilar { p, color: Some(self.color) }, window, cx);
     }
 
     pub fn insert_pattern(&mut self, pat: crate::model::templates::Pattern, window: &mut Window, cx: &mut Context<Self>) {

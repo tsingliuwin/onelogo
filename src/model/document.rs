@@ -337,16 +337,28 @@ impl Document {
             }
             Command::FillSimilar { p, color } => {
                 let face = self.face_or_err(p)?;
-                let others = similar::similar_faces(&self.arrangement, face);
+                let mut targets = similar::similar_faces(&self.arrangement, face);
+                targets.push(face);
                 let mut n = 0;
-                if self.face_fill[face].is_none() {
-                    self.fill_face(face, color);
-                    n += 1;
-                }
-                for oi in others {
-                    if self.face_fill[oi].is_none() {
-                        self.fill_face(oi, color);
-                        n += 1;
+                for t in targets {
+                    let current = self.face_fill[t].map(|fi| self.fills[fi].color);
+                    match color {
+                        // 已是目标色的面无需改动
+                        Some(c) if current == Some(c) => {}
+                        Some(c) => {
+                            match self.face_fill[t] {
+                                Some(fi) => self.fills[fi].color = c,
+                                None => self.fill_face(t, c),
+                            }
+                            n += 1;
+                        }
+                        // color = None：取消填充；本来未填的面跳过
+                        None => {
+                            if let Some(fi) = self.face_fill[t] {
+                                self.remove_fill(fi);
+                                n += 1;
+                            }
+                        }
                     }
                 }
                 if n == 0 {
