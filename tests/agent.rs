@@ -285,6 +285,63 @@ fn tools_cover_the_workflow() {
 }
 
 #[test]
+fn relationship_construction_is_exact() {
+    // 回归：模型手算 r=360@(512,592) 想让顶点落在 r=320 的圆上，实际戳出 7.41px——
+    // 贴合关系改由引擎构造后必须精确到浮点尾数
+    let mut doc = Document::new(Default::default());
+    let call = |name: &str, args: Value| ToolCall::new("t", name, args.to_string());
+    tools::execute(&mut doc, &call("add_circle", json!({"x":512,"y":512,"r":320}))).unwrap();
+    use onelogo::model::ShapeGeom;
+
+    // 内接三角形：顶点精确落在圆上
+    let g = tools::execute(&mut doc, &call("add_polygon", json!({"sides":3,"rotation_deg":90,"inscribed_in":1}))).unwrap();
+    assert_eq!(g["id"], 2);
+    for v in doc.shapes[1].geom.vertices() {
+        let d = v.dist(onelogo::geometry::Pt::new(512.0, 512.0));
+        assert!((d - 320.0).abs() < 1e-9, "顶点 {v:?} 偏离圆 {:+.3}px", d - 320.0);
+    }
+
+    // 外切三角形：每条边到圆心距离 = 内切圆半径（= 320）
+    tools::execute(&mut doc, &call("add_polygon", json!({"sides":3,"circumscribed_around":1}))).unwrap();
+    let ShapeGeom::Polygon { r: pr, sides, .. } = doc.shapes[2].geom else { panic!() };
+    assert!((pr * (std::f64::consts::PI / sides as f64).cos() - 320.0).abs() < 1e-9, "内切半径应精确等于 320");
+
+    // 内接于正多边形（共享外接圆）：六边形顶点也落在同一圆上
+    tools::execute(&mut doc, &call("add_polygon", json!({"sides":6,"rotation_deg":-90,"inscribed_in":2}))).unwrap();
+    for v in doc.shapes[3].geom.vertices() {
+        let d = v.dist(onelogo::geometry::Pt::new(512.0, 512.0));
+        assert!((d - 320.0).abs() < 1e-9, "共享外接圆：顶点距圆心应为 320");
+    }
+
+    // 圆内切于三角形（气孔式构造）：半径 = 320·cos(π/3) = 160
+    let g = tools::execute(&mut doc, &call("add_circle", json!({"inscribed_in":2}))).unwrap();
+    assert_eq!(g["id"], 5);
+    let inr = 320.0 * (std::f64::consts::PI / 3.0).cos();
+    match doc.shapes[4].geom {
+        ShapeGeom::Circle { r, .. } => assert!((r - inr).abs() < 1e-9, "内切圆半径 {r} 应为 {inr}"),
+        _ => panic!(),
+    }
+
+    // 两圆外切：圆心距 = 半径和
+    tools::execute(&mut doc, &call("add_circle", json!({"x":932,"y":512,"tangent_to":1}))).unwrap();
+    let ShapeGeom::Circle { r: r_ext, .. } = doc.shapes[5].geom else { panic!() };
+    let d = onelogo::geometry::Pt::new(932.0, 512.0).dist(onelogo::geometry::Pt::new(512.0, 512.0));
+    assert!((d - (320.0 + r_ext)).abs() < 1e-9, "外切圆心距应等于半径和");
+
+    // 两圆内切：圆心距 = 半径差
+    tools::execute(&mut doc, &call("add_circle", json!({"x":612,"y":512,"tangent_to":1,"internal":true}))).unwrap();
+    let ShapeGeom::Circle { r: r_int, .. } = doc.shapes[6].geom else { panic!() };
+    assert!((r_int - 220.0).abs() < 1e-9, "内切半径 = 320 - 100");
+    assert!((100.0 - (320.0 - r_int)).abs() < 1e-9);
+
+    // 关系参数的错误路径
+    assert!(tools::execute(&mut doc, &call("add_polygon", json!({"sides":3,"inscribed_in":99}))).is_err(), "目标不存在");
+    assert!(tools::execute(&mut doc, &call("add_circle", json!({"x":512,"y":512,"tangent_to":2}))).is_err(), "tangent_to 目标应是圆");
+    assert!(tools::execute(&mut doc, &call("add_circle", json!({"x":530,"y":512,"tangent_to":1}))).is_err(), "圆心太近无法外切");
+    assert!(tools::execute(&mut doc, &call("add_circle", json!({"x":512,"y":512}))).is_err(), "无关系时缺少 r 应报错");
+}
+
+#[test]
 fn tools_report_errors_without_panicking() {
     let mut doc = Document::new(Default::default());
     let call = |name: &str, args: Value| ToolCall::new("t", name, args.to_string());
@@ -584,7 +641,6 @@ fn turn_persists_session_at_done() {
     }
     let done = events.iter().any(|e| matches!(e, AgentEvent::Done { .. }));
     let session = onelogo::agent::session_store::load(&dir.join("p.jsonl-logo.onelogo.json"));
-    nodeRepl_unused();
     assert!(done, "turn should complete");
     assert!(
         !session.messages.is_empty(),
@@ -593,4 +649,3 @@ fn turn_persists_session_at_done() {
     );
     onelogo::agent::session_store::remove(&dir.join("p.jsonl-logo.onelogo.json"));
 }
-fn nodeRepl_unused() {}

@@ -7,6 +7,7 @@ use crate::geometry::Pt;
 use crate::model::templates::Pattern;
 use crate::model::{Command, Document, Outcome, ShapeGeom, ShapeId};
 use serde_json::{json, Value};
+use std::f64::consts::PI;
 
 fn tool(name: &str, description: &str, params: Value) -> Value {
     json!({
@@ -44,22 +45,26 @@ pub fn schemas() -> Value {
         json!({ "type": "string", "description": format!("{desc}，十六进制如 \"#1F6FEB\"，或颜色名如 \"navy\"、\"gold\"") })
     };
     json!([
-        tool("add_circle", "在画板上添加一个构建圆（圆心 + 半径）。", obj(
-            merge(vec![xy("圆心"), json!({ "r": { "type": "number", "description": "半径" } })]),
-            &["x", "y", "r"])),
+        tool("add_circle", "添加一个构建圆：默认给圆心 + 半径；需要与既有图形精确贴合时改用关系参数（inscribed_in 内切于正多边形、circumscribed_around 外接于正多边形、tangent_to 与圆精确相切），圆心半径由引擎精确导出，杜绝手算误差。", obj(merge(vec![xy("圆心（tangent_to 时决定相切方向；inscribed/circumscribed 时可省略）"), json!({
+            "r": { "type": "number", "description": "半径（用关系参数时省略）" },
+            "inscribed_in": { "type": "integer", "description": "内切于该正多边形：与每条边精确相切" },
+            "circumscribed_around": { "type": "integer", "description": "外接于该正多边形：精确过每个顶点" },
+            "tangent_to": { "type": "integer", "description": "与该圆精确相切：半径由两圆心距离导出" },
+            "internal": { "type": "boolean", "description": "配合 tangent_to：true 为内切（本圆在目标圆内部），默认 false 外切" }
+        })]), &[])),
         tool("add_rect", "添加矩形（中心 + 宽高，可选旋转角）。", obj(
             merge(vec![xy("中心"), json!({
                 "w": { "type": "number" }, "h": { "type": "number" },
                 "rotation_deg": { "type": "number", "description": "绕中心的角度（y 向下坐标系中正值顺时针），默认 0" }
             })]),
             &["x", "y", "w", "h"])),
-        tool("add_polygon", "添加正多边形（中心 + 外接圆半径 + 边数，可选旋转角）。", obj(
-            merge(vec![xy("中心"), json!({
-                "r": { "type": "number", "description": "外接圆半径" },
-                "sides": { "type": "integer", "description": "边数 3–24" },
-                "rotation_deg": { "type": "number", "description": "第一个顶点的角度，默认 -90（顶点朝上）" }
-            })]),
-            &["x", "y", "r", "sides"])),
+        tool("add_polygon", "添加正多边形（中心 + 外接圆半径 + 边数，可选旋转角）；需要顶点精确落在圆上时用 inscribed_in（内接），各边与圆精确相切时用 circumscribed_around（外切）——引擎精确构造，不要自己算三角函数。", obj(merge(vec![xy("中心（用关系参数时可省略）"), json!({
+            "r": { "type": "number", "description": "外接圆半径（用关系参数时省略）" },
+            "sides": { "type": "integer", "description": "边数 3–24" },
+            "rotation_deg": { "type": "number", "description": "第一个顶点的角度，默认 -90（顶点朝上）" },
+            "inscribed_in": { "type": "integer", "description": "内接于该圆（或正多边形的外接圆）：顶点精确落在圆上" },
+            "circumscribed_around": { "type": "integer", "description": "外切于该圆：每条边与圆精确相切" }
+        })]), &["sides"])),
         tool("add_line", "添加一条经过两点的构建直线（自动延伸并裁剪到画板）。", obj(json!({
             "x1": { "type": "number" }, "y1": { "type": "number" },
             "x2": { "type": "number" }, "y2": { "type": "number" }
@@ -142,6 +147,97 @@ fn color_arg(args: &Value, name: &str) -> Result<Rgb, String> {
         .and_then(Value::as_str)
         .ok_or_else(|| format!("参数 `{name}` 应为颜色字符串"))?;
     parse_color(s)
+}
+
+// ---------- 关系构造（内接 / 外切 / 相切） ----------
+// 模型手算三角函数必然有误差（顶点戳出圆几像素），贴合关系一律由引擎精确导出。
+
+/// 取关系参数（inscribed_in / circumscribed_around / tangent_to）指向的目标图形。
+fn refer_shape(doc: &Document, args: &Value, key: &str) -> Result<Option<ShapeGeom>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let id = v
+                .as_u64()
+                .map(ShapeId)
+                .ok_or_else(|| format!("参数 `{key}` 应为图形 id（整数）"))?;
+            let geom = doc
+                .shape(id)
+                .ok_or_else(|| format!("图形 #{} 不存在，用 list_shapes 查看当前 id", id.0))?
+                .geom;
+            Ok(Some(geom))
+        }
+    }
+}
+
+/// 圆心缺失时的报错（关系构造里只有 inscribed/circumscribed 可省略圆心）。
+fn require_center(c: Pt) -> Result<Pt, String> {
+    if c.x.is_finite() && c.y.is_finite() {
+        Ok(c)
+    } else {
+        Err("此构造需要给出圆心 x/y".into())
+    }
+}
+
+/// add_circle 的几何：默认圆心 + 半径；给出关系参数时由目标图形精确导出。
+fn circle_geom(doc: &Document, args: &Value) -> Result<ShapeGeom, String> {
+    let c = face_point(args);
+    if let Some(t) = refer_shape(doc, args, "inscribed_in")? {
+        // 内切于正多边形：与每条边精确相切，r = R·cos(π/n)
+        let ShapeGeom::Polygon { c: pc, r: pr, sides, .. } = t else {
+            return Err("inscribed_in 的目标应为正多边形".into());
+        };
+        return Ok(ShapeGeom::circle(pc, pr * (PI / sides as f64).cos()));
+    }
+    if let Some(t) = refer_shape(doc, args, "circumscribed_around")? {
+        // 外接于正多边形：精确过每个顶点
+        let ShapeGeom::Polygon { c: pc, r: pr, .. } = t else {
+            return Err("circumscribed_around 的目标应为正多边形".into());
+        };
+        return Ok(ShapeGeom::circle(pc, pr));
+    }
+    if let Some(t) = refer_shape(doc, args, "tangent_to")? {
+        // 与圆精确相切：半径 = 圆心距 ∓ 目标半径（外切 d-r₀；内切 r₀-d）
+        let ShapeGeom::Circle { c: tc, r: r0 } = t else {
+            return Err("tangent_to 的目标应为圆".into());
+        };
+        let c = require_center(c)?;
+        let d = c.dist(tc);
+        let internal = args.get("internal").and_then(Value::as_bool).unwrap_or(false);
+        let r = if internal { r0 - d } else { d - r0 };
+        if r < 0.5 {
+            return Err(format!(
+                "圆心距目标圆 {d:.1}，无法{}相切（把本圆圆心放得离目标圆{}一些）",
+                if internal { "内切" } else { "外切" },
+                if internal { "近" } else { "远" }
+            ));
+        }
+        return Ok(ShapeGeom::circle(c, r));
+    }
+    let c = require_center(c)?;
+    Ok(ShapeGeom::circle(c, f64_arg(args, "r")?))
+}
+
+/// add_polygon 的几何：默认中心 + 外接圆半径；给出关系参数时精确导出。
+fn polygon_geom(doc: &Document, args: &Value, sides: u32, rot_deg: f64) -> Result<ShapeGeom, String> {
+    if let Some(t) = refer_shape(doc, args, "inscribed_in")? {
+        // 内接：顶点精确落在目标圆（或目标正多边形的外接圆）上
+        let (c, r) = match t {
+            ShapeGeom::Circle { c, r } => (c, r),
+            ShapeGeom::Polygon { c, r, .. } => (c, r),
+            _ => return Err("inscribed_in 的目标应为圆或正多边形".into()),
+        };
+        return Ok(ShapeGeom::polygon(c, r, sides, rot_deg));
+    }
+    if let Some(t) = refer_shape(doc, args, "circumscribed_around")? {
+        // 外切：每条边与目标圆精确相切，外接圆半径 r / cos(π/n)
+        let ShapeGeom::Circle { c, r } = t else {
+            return Err("circumscribed_around 的目标应为圆".into());
+        };
+        return Ok(ShapeGeom::polygon(c, r / (PI / sides as f64).cos(), sides, rot_deg));
+    }
+    let c = require_center(face_point(args))?;
+    Ok(ShapeGeom::polygon(c, f64_arg(args, "r")?, sides, rot_deg))
 }
 
 /// 解析 `#RRGGBB` 或常见颜色名。
@@ -243,7 +339,7 @@ pub fn execute(doc: &mut Document, call: &ToolCall) -> Result<Value, String> {
 fn execute_named(doc: &mut Document, name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "add_circle" => {
-            let g = ShapeGeom::circle(face_point(args), f64_arg(args, "r")?);
+            let g = circle_geom(doc, args)?;
             ids(&doc.execute(Command::AddShape(g))?)
         }
         "add_rect" => {
@@ -257,7 +353,7 @@ fn execute_named(doc: &mut Document, name: &str, args: &Value) -> Result<Value, 
         }
         "add_polygon" => {
             let sides = opt_u32(args, "sides", 6).clamp(3, 24);
-            let g = ShapeGeom::polygon(face_point(args), f64_arg(args, "r")?, sides, opt_f64(args, "rotation_deg", -90.0));
+            let g = polygon_geom(doc, args, sides, opt_f64(args, "rotation_deg", -90.0))?;
             ids(&doc.execute(Command::AddShape(g))?)
         }
         "add_line" => {
