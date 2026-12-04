@@ -1,8 +1,9 @@
 //! 对话循环：请求模型 → 执行工具 → 回传结果 → 再请求……直到模型不再调用工具。
-//! 在独立线程上阻塞运行，通过通道把事件发给 UI；文档在回合结束后一次性生效。
+//! 在独立线程上阻塞运行，通过通道把事件发给 UI；工具参数一流完就执行
+//! （不等整条 SSE 结束），文档变更实时发给画布。
 
 use crate::agent::config::LlmConfig;
-use crate::agent::llm::{AssistantTurn, LlmEvent, Message};
+use crate::agent::llm::{AssistantTurn, LlmEvent, Message, ToolCall};
 use crate::agent::session_store;
 use crate::agent::{prompt, tools};
 use crate::model::Document;
@@ -149,15 +150,30 @@ pub fn run_turn(
     let mut doc = doc;
 
     for _ in 0..cfg.max_tool_rounds {
-        // 真流式：SSE 每解析出一条事件就实时发给 UI（文字逐段到达），
-        // 同时收集起来在回合结束后拼装 AssistantTurn
+        // 真流式 + 工具即到即执行：文字逐段发给 UI；工具参数一流完整（ToolReady）
+        // 就立即执行并发出 DocChanged——画布随模型生成逐步更新，不等整条流结束。
+        // doc 与已执行工具的结果消息放进 RefCell 供 sink 共享，流结束后取回。
+        // （结果消息须排在 assistant 消息之后，所以先收集、Done 后统一按序并入。）
         let mut collected: Vec<LlmEvent> = Vec::new();
+        let exec = std::cell::RefCell::new(EagerExec {
+            doc,
+            tool_msgs: Vec::new(),
+        });
         {
-            let mut sink = |ev: LlmEvent| {
-                if let LlmEvent::Delta(s) = &ev {
+            let mut sink = |ev: LlmEvent| match ev {
+                LlmEvent::Delta(s) => {
                     send(AgentEvent::TextDelta(s.clone()));
+                    collected.push(LlmEvent::Delta(s));
                 }
-                collected.push(ev);
+                LlmEvent::ToolReady(call) => {
+                    // 流中被取消：跳过执行，流结束后统一收尾
+                    if !cancel.load(Ordering::Relaxed) {
+                        let e = &mut *exec.borrow_mut();
+                        let payload = execute_tool(&mut e.doc, &call, &send);
+                        e.tool_msgs.push(Message::tool(&call.id, payload.to_string()));
+                    }
+                }
+                ev => collected.push(ev),
             };
             if let Err(e) = request(cfg, &messages, &schemas, &mut sink) {
                 // 请求失败也要把已进行的对话落盘（至少保留用户消息与已完成的工具往返）
@@ -166,6 +182,8 @@ pub fn run_turn(
                 return;
             }
         }
+        let EagerExec { doc: doc_now, tool_msgs } = exec.into_inner();
+        doc = doc_now;
         let mut turn = AssistantTurn::default();
         for ev in collected {
             match ev {
@@ -178,6 +196,8 @@ pub fn run_turn(
                     send(AgentEvent::Error(e));
                     return;
                 }
+                // ToolReady 已在流中执行，不会进 collected
+                LlmEvent::ToolReady(_) => {}
             }
         }
         messages.push(turn.to_message());
@@ -190,7 +210,12 @@ pub fn run_turn(
             });
             return;
         }
-        for call in turn.tool_calls {
+        // 流中已执行的工具：结果消息按调用顺序并入（assistant 消息之后）。
+        // ToolReady 与 take_turn 同序同名过滤，tool_msgs 恰是 tool_calls 的前缀。
+        let executed = tool_msgs.len();
+        messages.extend(tool_msgs);
+        // 未在流中执行的工具（直接给 Done 的测试脚本、流中被取消）：照旧执行
+        for (i, call) in turn.tool_calls.into_iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 persist(&messages);
                 send(AgentEvent::Done {
@@ -200,24 +225,10 @@ pub fn run_turn(
                 });
                 return;
             }
-            let args = call.args().unwrap_or(serde_json::json!({}));
-            send(AgentEvent::ToolStart {
-                name: call.function.name.clone(),
-                args: args.clone(),
-            });
-            let before = doc.clone();
-            let (ok, payload) = match tools::execute(&mut doc, &call) {
-                Ok(v) => (true, v),
-                Err(e) => (false, serde_json::json!({ "error": e })),
-            };
-            // 只读工具（list_*/preview）不产生文档变更事件
-            if ok && doc != before {
-                send(AgentEvent::DocChanged(doc.clone()));
+            if i < executed {
+                continue;
             }
-            send(AgentEvent::ToolEnd {
-                ok,
-                summary: summarize(&payload),
-            });
+            let payload = execute_tool(&mut doc, &call, &send);
             messages.push(Message::tool(&call.id, payload.to_string()));
         }
     }
@@ -226,6 +237,35 @@ pub fn run_turn(
         "已达到单轮最大工具调用次数（{}），请继续描述下一步。",
         cfg.max_tool_rounds
     )));
+}
+
+/// 流式执行状态：回合线程的文档与已执行工具的结果消息（RefCell 供 sink 共享）。
+struct EagerExec {
+    doc: Document,
+    tool_msgs: Vec<Message>,
+}
+
+/// 执行一次工具调用并发出对应事件（ToolStart/DocChanged/ToolEnd）；返回给模型的结果。
+fn execute_tool(doc: &mut Document, call: &ToolCall, send: &dyn Fn(AgentEvent)) -> Value {
+    let args = call.args().unwrap_or(serde_json::json!({}));
+    send(AgentEvent::ToolStart {
+        name: call.function.name.clone(),
+        args: args.clone(),
+    });
+    let before = doc.clone();
+    let (ok, payload) = match tools::execute(doc, call) {
+        Ok(v) => (true, v),
+        Err(e) => (false, serde_json::json!({ "error": e })),
+    };
+    // 只读工具（list_*/preview）不产生文档变更事件
+    if ok && *doc != before {
+        send(AgentEvent::DocChanged(doc.clone()));
+    }
+    send(AgentEvent::ToolEnd {
+        ok,
+        summary: summarize(&payload),
+    });
+    payload
 }
 
 /// 压缩：把旧消息请求模型总结为一条摘要（并入旧摘要），保留近期消息。
@@ -277,6 +317,8 @@ fn compact(
                     text = t.text;
                 }
             }
+            // 摘要请求不带工具，不会出现
+            LlmEvent::ToolReady(_) => {}
             LlmEvent::Error(_) => {}
         };
         request(cfg, &msgs, &Value::Null, &mut sink)

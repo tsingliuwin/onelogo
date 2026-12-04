@@ -27,18 +27,50 @@ fn parses_content_and_split_tool_call_arguments() {
     let events = llm::parse_sse(&text).unwrap();
     assert_eq!(events[0], LlmEvent::Delta("设计".into()));
     assert_eq!(events[1], LlmEvent::Delta("一个".into()));
+    // 参数流完即报 ToolReady（不等流结束），携带拼装完整的调用
     match &events[2] {
-        LlmEvent::Done(turn) => {
-            assert_eq!(turn.text, "设计一个");
-            assert_eq!(turn.tool_calls.len(), 1);
-            let tc = &turn.tool_calls[0];
+        LlmEvent::ToolReady(tc) => {
             assert_eq!(tc.id, "call_1");
             assert_eq!(tc.function.name, "add_circle");
             assert_eq!(tc.args().unwrap(), json!({"x": 512, "y": 512, "r": 300}));
         }
         other => panic!("unexpected {other:?}"),
     }
-    assert_eq!(events.len(), 3);
+    match &events[3] {
+        LlmEvent::Done(turn) => {
+            assert_eq!(turn.text, "设计一个");
+            assert_eq!(turn.tool_calls.len(), 1);
+            assert_eq!(turn.tool_calls[0].id, "call_1");
+            assert_eq!(turn.tool_calls[0].args().unwrap(), json!({"x": 512, "y": 512, "r": 300}));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(events.len(), 4);
+}
+
+#[test]
+fn tool_ready_fires_when_index_advances() {
+    // 多个工具调用：index 前进时前一个立即完成，不必等 [DONE]
+    let text = sse(&[
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"add_circle","arguments":"{\"x\":1}"}}]},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"add_rect","arguments":"{\"x\":2}"}}]},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
+    ]);
+    let events = llm::parse_sse(&text).unwrap();
+    let ready: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            LlmEvent::ToolReady(tc) => Some(tc.function.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ready, vec!["add_circle", "add_rect"]);
+    // 第一个在流中就绪（先于最后一个与 Done）
+    assert!(matches!(&events[0], LlmEvent::ToolReady(tc) if tc.id == "c1"));
+    assert!(matches!(events.last(), Some(LlmEvent::Done(_))));
+    if let LlmEvent::Done(turn) = events.last().unwrap() {
+        assert_eq!(turn.tool_calls.len(), 2);
+    }
 }
 
 #[test]
@@ -136,6 +168,62 @@ fn turn_executes_tools_and_fills_region() {
     assert_eq!(done[7].role, "assistant");
     assert_eq!(done[7].content, "完成");
     assert_eq!(session::trim_history(&done).len(), 7);
+}
+
+#[test]
+fn turn_executes_tools_as_they_stream() {
+    // 流中执行：ToolReady 一到就执行并发 ToolStart（先于后续文字增量），
+    // 结果消息在 assistant 消息之后按调用顺序并入，文档随流生效
+    let c1 = ToolCall::new("c1", "add_circle", r#"{"x":512,"y":512,"r":300}"#);
+    let script = vec![
+        vec![
+            LlmEvent::ToolReady(c1.clone()),
+            LlmEvent::Delta("画好了".into()),
+            LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
+                text: "画好了".into(),
+                tool_calls: vec![c1],
+            }),
+        ],
+        vec![LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
+            text: "完成".into(),
+            tool_calls: vec![],
+        })],
+    ];
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let doc = Document::new(Default::default());
+    let cancel = AtomicBool::new(false);
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput { user_message: "画一个圆".into(), ..Default::default() },
+            doc,
+            &tx,
+            &scripted(script),
+            &cancel,
+        )
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(Some(ev)) = rx.try_next() {
+        events.push(ev);
+    }
+    // 工具事件先于后续文字：画布在模型还在生成时就更新
+    let tool_start = events.iter().position(|e| matches!(e, AgentEvent::ToolStart { .. })).unwrap();
+    let text_at = events.iter().position(|e| matches!(e, AgentEvent::TextDelta(s) if s == "画好了")).unwrap();
+    assert!(tool_start < text_at, "ToolStart must precede later text delta");
+    // 事件流中就有文档变更（不用等 Done）
+    assert!(events.iter().take(tool_start + 3).any(|e| matches!(e, AgentEvent::DocChanged(_))));
+    let done = events.iter().rev().find_map(|e| match e {
+        AgentEvent::Done { messages, .. } => Some(messages.clone()),
+        _ => None,
+    }).expect("done event");
+    // system, user, assistant(tool_calls), tool(c1), assistant("完成")
+    assert_eq!(done.len(), 5);
+    assert_eq!(done[2].role, "assistant");
+    assert_eq!(done[2].tool_calls.as_ref().unwrap().len(), 1);
+    assert_eq!(done[3].tool_call_id.as_deref(), Some("c1"));
+    assert_eq!(done[3].role, "tool");
+    assert_eq!(done[4].content, "完成");
 }
 
 #[test]

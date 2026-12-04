@@ -108,6 +108,9 @@ impl AssistantTurn {
 pub enum LlmEvent {
     /// 文本增量。
     Delta(String),
+    /// 一个工具调用的参数已流完整（下一个调用的 index 前进或流结束判定），
+    /// 可以立即执行，不必等整条流结束。
+    ToolReady(ToolCall),
     /// 流结束，给出拼装好的整轮回复。
     Done(AssistantTurn),
     Error(String),
@@ -138,6 +141,8 @@ pub struct StreamState {
     text: String,
     tool_calls: Vec<ToolCall>,
     finished: bool,
+    /// 正在接收参数的最后一个 tool_call 的 index。
+    open_tool: Option<usize>,
 }
 
 impl StreamState {
@@ -148,7 +153,10 @@ impl StreamState {
             return Ok(Vec::new());
         }
         if data == "[DONE]" {
-            return Ok(vec![LlmEvent::Done(self.take_turn())]);
+            let mut events = Vec::new();
+            self.close_open_tool(&mut events);
+            events.push(LlmEvent::Done(self.take_turn()));
+            return Ok(events);
         }
         let v: Value = serde_json::from_str(data).map_err(|e| format!("响应不是合法 JSON：{e}"))?;
         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
@@ -165,6 +173,10 @@ impl StreamState {
             if let Some(tcs) = choice.pointer("/delta/tool_calls").and_then(Value::as_array) {
                 for tc in tcs {
                     let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    // index 前进：上一个调用的参数已经流完整，立即报 ToolReady
+                    if self.open_tool.is_some_and(|prev| idx > prev) {
+                        self.close_open_tool(&mut events);
+                    }
                     while self.tool_calls.len() <= idx {
                         self.tool_calls.push(ToolCall::new("", "", ""));
                     }
@@ -178,6 +190,7 @@ impl StreamState {
                     if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
                         slot.function.arguments.push_str(args);
                     }
+                    self.open_tool = Some(idx);
                 }
             }
             match choice.get("finish_reason").and_then(Value::as_str) {
@@ -195,7 +208,19 @@ impl StreamState {
         if self.finished && self.text.is_empty() && self.tool_calls.is_empty() {
             return Vec::new();
         }
-        vec![LlmEvent::Done(self.take_turn())]
+        let mut events = Vec::new();
+        self.close_open_tool(&mut events);
+        events.push(LlmEvent::Done(self.take_turn()));
+        events
+    }
+
+    /// 把正在接收参数的最后一个工具调用标记为完成（名称非空才上报）。
+    fn close_open_tool(&mut self, events: &mut Vec<LlmEvent>) {
+        if let Some(idx) = self.open_tool.take() {
+            if let Some(tc) = self.tool_calls.get(idx).filter(|tc| !tc.function.name.is_empty()) {
+                events.push(LlmEvent::ToolReady(tc.clone()));
+            }
+        }
     }
 
     fn take_turn(&mut self) -> AssistantTurn {
