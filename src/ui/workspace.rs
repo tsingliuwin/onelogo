@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{h_resizable, resizable_panel, v_flex, ActiveTheme, Theme, ThemeMode, WindowExt};
+use gpui_kit::component::{
+    h_resizable, resizable_panel, v_flex, ActiveTheme, ResizableState, Theme, ThemeMode, WindowExt,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::sync::atomic::AtomicBool;
@@ -23,6 +25,10 @@ use crate::ui::files::AppState;
 use crate::ui::painter::{paint_canvas, PaintOptions};
 use crate::ui::view_transform::CanvasView;
 use std::collections::HashSet;
+
+/// 文件面板 / 对话面板的默认宽度；三栏首选宽度的登记也用这两个值（见 `Workspace::new`）。
+pub(crate) const FILES_W: Pixels = px(220.0);
+pub(crate) const CHAT_W: Pixels = px(320.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -105,6 +111,8 @@ pub struct Workspace {
     pub canvas_focus: FocusHandle,
     // ----- 文件目录面板 -----
     pub show_files: bool,
+    /// 三栏（文件 | 画布 | 对话）面板分组的首选宽度，见 `new` 里的说明。
+    pub panels: Entity<ResizableState>,
     /// 并排展示的工作区（根目录 + 各自的树）；列表本体在 app_state.workspaces。
     pub trees: Vec<crate::ui::files::WsTree>,
     /// 展开的文件夹（路径集合）；没在集合里的文件夹默认折叠。
@@ -185,10 +193,24 @@ impl Workspace {
                 this.chat_send(window, cx);
             }
         });
+        // 三栏的首选宽度在首次测量前登记好。
+        // gpui-kit 0.13 的面板分组在恢复被隐藏的面板时，会让可见面板回到各自的首选宽度，
+        // 首选总和超出容器再等比压缩并写回首选值。某个面板一开始就隐藏时（上次退出时是
+        // 对话简易模式、或关着文件面板），中间画布首次测量到的是顶替隐藏面板后的拉伸宽度，
+        // 会被记成首选值——切回来时三栏都被压窄，恢复的面板只剩最小宽度。
+        let canvas_w = (window.viewport_size().width - FILES_W - CHAT_W).max(px(1.0));
+        let panels = cx.new(|cx| {
+            let mut state = ResizableState::default();
+            state.insert_panel(Some(FILES_W), None, cx);
+            state.insert_panel(Some(canvas_w), None, cx);
+            state.insert_panel(Some(CHAT_W), None, cx);
+            state
+        });
         let mut ws = Self {
             cfg,
             cfg_path,
             chat_simple: app_state.chat_simple,
+            panels,
             chat: Vec::new(),
             chat_messages: Vec::new(),
             chat_summary: None,
@@ -966,12 +988,13 @@ impl Render for Workspace {
                         // 一行三栏：文件面板 | 画布 | Agent 对话（右侧）
                         // 分隔条不画线：命中区、光标、拖动都在，只去掉 1px 发丝线
                         h_resizable("row")
+                            .with_state(&self.panels)
                             .with_handle_appearance(Rc::new(
                                 |_handle, _window, _cx| Some(div().into_any_element()),
                             ))
                             .child(
                                 resizable_panel()
-                                    .size(px(220.0))
+                                    .size(FILES_W)
                                     // 左侧目录面板的宽度上下限
                                     .size_range(px(160.0)..px(360.0))
                                     .flex_none()
@@ -983,7 +1006,7 @@ impl Render for Workspace {
                             .child(canvas.into_any_element())
                             .child(
                                 resizable_panel()
-                                    .size(px(320.0))
+                                    .size(CHAT_W)
                                     // 右侧对话面板的宽度上下限
                                     .size_range(px(240.0)..px(440.0))
                                     .flex_none()

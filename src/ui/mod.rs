@@ -29,7 +29,9 @@ pub fn run() {
                 window_min_size: Some(size(px(1024.0), px(680.0))),
                 ..TitleBar::window_options()
             };
+            // gpui-kit 0.13 起窗口异步打开：返回 Task，丢弃未完成的 Task 会取消开窗，
+            // 所以不关心结果时也要 detach
             open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
-                .expect("failed to open window");
+                .detach_and_log_err(cx);
         });
 }

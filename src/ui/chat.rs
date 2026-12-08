@@ -731,7 +731,10 @@ impl Workspace {
                 .focus_ring(false)
                 .border_0()
                 .bg(input_bg)
-                .input(Textarea::new(&self.chat_input).min_h(px(96.0)).max_h(px(200.0)))
+                // 显式高度（约 4 行，超出在框内滚动）：gpui-kit 0.13 起，多行输入框内编辑区的
+                // height:100% 不再按父元素的 min-height 解析，只给 min_h 会让编辑区塌成一行
+                // 并被垂直居中。
+                .input(Textarea::new(&self.chat_input).h(px(96.0)))
                 .addon(
                     InputGroupAddon::new("chat-send-row")
                         .align(InputGroupAddonAlignment::BlockEnd)
