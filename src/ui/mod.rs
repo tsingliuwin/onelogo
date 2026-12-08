@@ -6,6 +6,7 @@ pub mod files;
 pub mod painter;
 pub mod panels;
 pub mod settings_dialog;
+pub mod update;
 pub mod view_transform;
 pub mod workspace;
 

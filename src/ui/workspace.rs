@@ -157,6 +157,9 @@ pub struct Workspace {
     /// Agent 回合开始前的文档，用于判断是否留下撤销记录。
     pub agent_before: Option<Document>,
     pub _subs: Vec<Subscription>,
+    // ----- 自动更新 -----
+    /// 更新状态（检查 / 下载 / 待安装），见 `ui::update`。
+    pub update_state: crate::ui::update::UpdateState,
 }
 
 impl Focusable for Workspace {
@@ -261,6 +264,7 @@ impl Workspace {
             rename_sub: None,
             settings_page: crate::ui::settings_dialog::SettingsPage::Model,
             settings_form: None,
+            update_state: Default::default(),
         };
         // 启动时按设置应用外观；「跟随系统」时监听系统外观变化
         ws.apply_theme(window, cx);
@@ -275,6 +279,8 @@ impl Workspace {
             // 打开前只是占位样例，不作为可撤销状态
             ws.history = History::new(200);
         }
+        // 启动后检查更新，运行期间定时再查
+        ws.start_update_checks(cx);
         ws
     }
 
@@ -389,7 +395,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn default_dir(&self) -> PathBuf {
+    pub(crate) fn default_dir(&self) -> PathBuf {
         self.file_path
             .as_ref()
             .and_then(|p| p.parent().map(Path::to_path_buf))

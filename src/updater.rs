@@ -149,10 +149,22 @@ fn temp_sibling(target: &Path) -> PathBuf {
     target.parent().unwrap_or_else(|| Path::new(".")).join(name)
 }
 
+/// Path of this process's update package: `<exe>.update-<pid>.zip` next to the
+/// program. (Not `Path::with_extension` on the temp sibling: that drops the pid,
+/// so every instance would write to the same `<exe>.zip`.)
+fn download_target() -> Result<PathBuf, String> {
+    let cur = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let mut path = temp_sibling(&cur).into_os_string();
+    path.push(".zip");
+    Ok(path.into())
+}
+
 /// Replace the running executable with the artifact, then restart.
 /// Does not return on success (process exits).
 pub fn apply(artifact: &Path) -> Result<(), String> {
     apply_from_zip(artifact)?;
+    // The program is replaced; the update package is no longer needed.
+    let _ = fs::remove_file(artifact);
     restart()?;
     std::process::exit(0);
 }
@@ -228,58 +240,106 @@ pub fn restart() -> Result<(), String> {
     Ok(())
 }
 
-/// Remove leftover `.old` files from a previous in-place update.
+/// Whether `file` is an update temp file of `exe_name` (`<exe>.update-<pid>` or
+/// its zip) that belongs to a process other than `pid`.
+fn is_stale_update_file(file: &str, exe_name: &str, pid: u32) -> bool {
+    let Some(rest) = file.strip_prefix(exe_name).and_then(|f| f.strip_prefix(".update-")) else {
+        return false;
+    };
+    let pid = pid.to_string();
+    rest != pid && rest != format!("{pid}.zip")
+}
+
+/// Remove leftovers from previous runs, so that downloads nobody installed do
+/// not pile up next to the program: the `.old` binary of an in-place update,
+/// and `*.update-<pid>` files (update packages and unpacked binaries) of
+/// other processes. This process keeps its own download.
 pub fn cleanup_old() {
-    if let Ok(exe) = std::env::current_exe() {
-        let old = {
-            let mut s = exe.as_os_str().to_string_lossy().into_owned();
-            s.push_str(".old");
-            PathBuf::from(s)
-        };
-        let _ = fs::remove_file(old);
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let name = exe.file_name().map(|n| n.to_string_lossy().into_owned());
+    let Some(name) = name else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let _ = fs::remove_file(dir.join(format!("{name}.old")));
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_stale = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|f| is_stale_update_file(f, &name, std::process::id()));
+        if is_stale {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
 // ---------------------------------------------------------------------------
-// One-shot check (called on a background thread from the UI)
+// Check + download (called on a background thread from the UI)
 // ---------------------------------------------------------------------------
 
+/// A newer release that this platform has a package for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateCandidate {
+    pub version: String,
+    pub notes: String,
+    pub url: String,
+    pub signature: String,
+}
+
+/// A downloaded, signature-verified package, ready to `apply`.
+#[derive(Debug, Clone)]
 pub struct UpdateResult {
-    pub update_available: bool,
     pub version: String,
     pub notes: String,
     /// Path to the verified artifact, ready to apply.
-    pub artifact: Option<PathBuf>,
+    pub artifact: PathBuf,
 }
 
-/// Full check: fetch manifest → compare version → download → verify.
-/// Returns None if up-to-date, or the download+verify result.
-pub fn check_for_update() -> Result<Option<UpdateResult>, String> {
+/// Check only, without downloading: fetch manifest → compare version.
+/// Returns None when this is already the latest version.
+pub fn check_for_update() -> Result<Option<UpdateCandidate>, String> {
     let manifest = fetch_manifest()?;
-    let newer = is_newer(&manifest.version, current_version())?;
-    if !newer {
+    if !is_newer(&manifest.version, current_version())? {
         return Ok(None);
     }
     let entry = manifest
         .current_platform()
         .ok_or_else(|| format!("当前平台 ({}) 无更新包", platform_key()))?;
-
-    // Download to a temp file next to the current exe
-    let cur = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let dest = temp_sibling(&cur).with_extension("zip");
-    download(&entry.url, &dest)?;
-
-    // Verify
-    if signing_configured() {
-        verify(&dest, &entry.signature)?;
-    }
-
-    Ok(Some(UpdateResult {
-        update_available: true,
+    let (url, signature) = (entry.url.clone(), entry.signature.clone());
+    Ok(Some(UpdateCandidate {
         version: manifest.version,
         notes: manifest.notes,
-        artifact: Some(dest),
+        url,
+        signature,
     }))
+}
+
+/// Download the candidate's package to a temp file next to the current exe,
+/// then verify its signature. A failed download leaves no file behind.
+pub fn download_update(candidate: &UpdateCandidate) -> Result<UpdateResult, String> {
+    let dest = download_target()?;
+    let result = download(&candidate.url, &dest).and_then(|_| {
+        if signing_configured() {
+            verify(&dest, &candidate.signature)
+        } else {
+            Ok(())
+        }
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&dest);
+    }
+    result.map(|()| UpdateResult {
+        version: candidate.version.clone(),
+        notes: candidate.notes.clone(),
+        artifact: dest,
+    })
 }
 
 #[cfg(test)]
@@ -311,6 +371,21 @@ mod tests {
         if platform_key() != "unsupported" {
             assert!(m.current_platform().is_some());
         }
+    }
+
+    #[test]
+    fn stale_update_file_names() {
+        let exe = "onelogo.exe";
+        // 本进程自己的更新包和解包出的文件要保留
+        assert!(!is_stale_update_file("onelogo.exe.update-42", exe, 42));
+        assert!(!is_stale_update_file("onelogo.exe.update-42.zip", exe, 42));
+        // 其他进程留下的是清理对象
+        assert!(is_stale_update_file("onelogo.exe.update-423.zip", exe, 42));
+        assert!(is_stale_update_file("onelogo.exe.update-7", exe, 42));
+        // 程序本身、旧版本备份和其他程序的文件都不碰
+        assert!(!is_stale_update_file("onelogo.exe", exe, 42));
+        assert!(!is_stale_update_file("onelogo.exe.old", exe, 42));
+        assert!(!is_stale_update_file("other.exe.update-7.zip", exe, 42));
     }
 
     #[test]

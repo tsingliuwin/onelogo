@@ -14,6 +14,7 @@ use crate::model::templates::Pattern;
 use crate::model::Command;
 use crate::ui::actions::*;
 use crate::ui::painter::BgPreview;
+use crate::ui::update::UpdateState;
 use crate::ui::workspace::{Tool, Workspace};
 
 fn rgba(c: Rgb) -> Rgba {
@@ -59,6 +60,7 @@ impl Workspace {
                     // 标题栏整体是窗口拖动区，Windows 会把落在其中的点击当成拖动窗口的
                     // 按键吞掉；给按钮组加遮挡声明，这一块才按普通点击处理
                     .occlude()
+                    .children(self.render_update_button(cx))
                     .child(
                         Button::new("tb-settings")
                             .ghost()
@@ -76,6 +78,40 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
                     ),
             )
+    }
+
+    /// 自动更新的状态图标：后台下载中显示转圈，下载完成后显示可安装的图标；
+    /// 没有新版本（或检查、下载失败）时不显示。
+    fn render_update_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let button = Button::new("tb-update").ghost().small();
+        match &self.update_state {
+            UpdateState::Downloading { version } => Some(div().child(
+                button
+                    .loading(true)
+                    .tooltip(format!("正在下载新版本 {version}…")),
+            )),
+            UpdateState::Ready { version, .. } => Some(
+                div()
+                    .relative()
+                    .child(
+                        button
+                            .icon(Icon::new(Lucide::CircleArrowUp).text_color(cx.theme().primary))
+                            .tooltip(format!("新版本 {version} 已就绪，点击安装"))
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm_update(window, cx))),
+                    )
+                    // 角上的小圆点：浅色主题的主题色接近黑色，只靠图标颜色不足以和旁边的按钮区分开
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .right(px(2.0))
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(cx.theme().primary),
+                    ),
+            ),
+            UpdateState::Idle | UpdateState::Checking => None,
+        }
     }
 
     /// Excalidraw 式悬浮工具栏：绝对定位在画布顶部正中。
