@@ -16,7 +16,7 @@ Rust + [GPUI Kit](https://gpui-kit.com)（gpui-kit 0.13 / gpui-pre 0.3.16），�
 
 ```bash
 cargo run        # 启动应用
-cargo test       # 38 个测试：几何性质、文档模型、文件扫描、Agent 循环与限流重试、导出
+cargo test       # 86 个测试：几何性质、文档模型、造型、文件扫描、Agent 循环与限流重试、设计检查、导出
 ```
 
 ## 使用
@@ -92,7 +92,7 @@ onelogo --png 项目.onelogo.json logo.png 1024
   "base_url": "https://open.bigmodel.cn/api/paas/v4",
   "model": "glm-5.3",
   "api_key": "...",
-  "max_tool_rounds": 16,
+  "max_tool_rounds": 200,
   "temperature": 0.6,
   "workspaces": ["~/.onelogo/logos"],
   "show_files": true
@@ -119,22 +119,51 @@ onelogo --png 项目.onelogo.json logo.png 1024
 历史超过 40 条时自动把早期消息压缩成一条摘要：**展示不受影响**（聊天面板仍显示每一次对话，只在压缩点插一条「以上早期对话已压缩为摘要」分隔线），
 发给模型的上下文变为「摘要 + 最近对话」；摘要请求失败则回退为截断，完整历史仍留在会话文件里。
 Agent 的工具：`add_circle / add_rect / add_polygon / add_line / add_pattern`
-（构图模板）、`list_shapes / list_regions`（每个区域给出内部代表点）、`fill_region / fill_similar / unfill_region /
+（构图模板）、`add_motif`（一步画出并填色一个造型：圆环、弧线、扇形、月牙、叶片、胶囊、十字、星形、条纹、水滴、波浪等，
+`color` 为 null 时在已有图形上镂空）、`list_shapes / list_regions`（每个区域给出内部代表点）、`fill_region / fill_similar / unfill_region /
 set_fill_color / set_background`、`move_shape / rotate_shape / scale_shape / remove_shape / mirror_shapes`、
-`preview`（ASCII 预览自检）、`clear`。所有工具走与手动操作相同的命令层：整个回合是一步撤销，可随时「停止」。
+`preview`（ASCII 预览自检）、`clear`；设计质量相关的三个工具：`check_design`（设计检查，见下）、
+`fit_design`（把整个构图等比缩放并居中，使图形主体恰好落满关键线）、`move_design`（整体平移，用于光学重心的微调）。
+所有工具走与手动操作相同的命令层：整个回合是一步撤销，可随时「停止」。
+
+**设计方向**：每次新的设计，应用会随机指定一个设计方向——构图、造型手法、分量、色彩倾向四项，
+在对话里显示成一张卡片，并作为需求的一部分交给 Agent。这样同样的需求每次得到不同的方案，
+也不会每次都落到同一种居中对称的徽标和同一种配色上。想在现有方案之外再看一版，回复「换一个方向」即可；
+对当前方案的局部修改不受影响。
 
 没有 API key 也想联调面板：`python scripts/fake_llm.py` 起一个按脚本返回工具调用的本地假模型服务，
 然后 `ONELOGO_BASE_URL=http://127.0.0.1:18765/v4 ONELOGO_API_KEY=x cargo run`。
+
+### 设计方法
+
+Agent 按照 [《商业级几何 Logo 设计方法论与规范指南》](docs/design-methodology.md) 来设计，分五步：
+**发散**（先想出至少 5 个不同的构思，排除套路构图，选定与品牌关联最具体的一个）→
+**构图**（用切割、错位、负空间、条纹分割、渐变节奏等设计动作让形变得独特，再按关键线、模数、角度建立秩序）→
+**先黑白，后色彩**（先做对剪影，再设计一套不超过 3 色的配色）→ **校准**（补偿视错觉）→
+**压力测试与交付**（小尺寸、黑白与反白、对比度检查；需要时输出品牌规范）。
+这份文档同时就是 Agent 的系统提示词（`src/agent/prompt.rs` 直接引入），可以直接用 Markdown 编辑，人和模型读的是同一份内容。
+
+其中「用工具核实」由 `check_design` 提供，它把定性的标准变成数值和建议：
+
+- **关键线**：按 Material Design 产品图标网格换算到 1024 画板——方形 811、圆形直径 939、竖长方形 683×939、横长方形 939×683。
+  检查图形主体的外接框与关键线是否等大、是否居中；`fit_design` 一步把整个构图适配过去。
+- **面积重心**：相对外接框中心的偏差，用于判断图形是否显得向一侧下沉。
+- **配色**：每种颜色对白色 / 黑色背景的对比度、相邻两色是否过于接近、颜色数量。
+- **小尺寸压力测试**：在 64 / 48 / 32 / 24 / 16 px 下，各个部分是否粘连或消失，给出最小使用尺寸；附 16 px、32 px 的单色剪影预览。
+- **细节与角度**：最小的实色块与镂空，构建图形用到的直线方向。
 
 ## 架构
 
 ```
 src/geometry   纯几何核心（无 UI 依赖）：圆弧/线段曲线 → 解析求交 → 平面细分 → 区域（面）
                面的提取：半边结构，按 (方向角, 曲率) 排序取"左侧最近出边"；支持带洞的区域、相切、重合边
-src/model      文档（画板 + 构建图形 + 填充）、命令、快照撤销、构图模板
+src/model      文档（画板 + 构建图形 + 填充）、命令、快照撤销、构图模板、造型
+               造型（motifs）：用构建图形拼出的常用形状，自带"覆盖哪些区域"的解析描述，一次落笔完成画图与填色
                填充用"种子点"跟随区域：图形移动/切分后填色自动跟随
 src/export     PathSink 抽象：同一套轮廓发射逻辑驱动 GPUI 画布 / SVG / tiny-skia（PNG 与测试目检）
-src/agent      配置、OpenAI 兼容 SSE 客户端（ureq，无异步运行时）、工具 schema 与分发、对话循环、提示词
+src/agent      配置、OpenAI 兼容 SSE 客户端（ureq，无异步运行时）、工具 schema 与分发、对话循环、提示词、设计方向
+               （提示词正文是 docs/design-methodology.md；设计方向每次随机指定，见上文）
+src/design     设计检查：关键线适配、面积重心、配色对比、小尺寸压力测试、线条角度
 src/ui         工作区（画布、工具条、检查器、聊天面板）
 tests/         partition.rs：面积守恒 + 随机采样每点恰属一个面；visual.rs：把构图渲成 PNG 供目检
 ```

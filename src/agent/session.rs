@@ -36,6 +36,8 @@ pub enum AgentEvent {
     DocChanged(Document),
     /// 进度提示（如限流重试），聊天面板显示为一行灰字。
     Notice(String),
+    /// 这一次的设计方向（应用随机指定），聊天面板显示为一张卡片。
+    Direction(String),
     /// 上下文压缩进行中（回合开始时触发，压缩完由 [`Self::Compacted`] 收尾）。
     Compacting,
     /// 早期对话已压缩：上下文从摘要（或截断后的近期消息）重新开始，
@@ -62,6 +64,8 @@ pub struct TurnInput {
     pub doc_path: Option<std::path::PathBuf>,
     /// 活跃历史超过多少条触发压缩；None 用 [`COMPACT_AFTER`]（测试可注入小值）。
     pub compact_after: Option<usize>,
+    /// 这一次的设计方向；新设计或用户要求换方案时由应用指定，随后的修改不传。
+    pub direction: Option<crate::agent::direction::CreativeDirection>,
 }
 
 /// 发请求的函数：真实实现为 `llm::request_blocking`，测试可注入假实现。
@@ -89,6 +93,37 @@ pub fn summarize(payload: &Value) -> String {
         Value::Object(o) => {
             if let Some(err) = o.get("error").and_then(Value::as_str) {
                 return format!("错误：{err}");
+            }
+            if let Some(keyline) = o.get("keyline").and_then(Value::as_str) {
+                let label = match keyline {
+                    "square" => "方形",
+                    "circle" => "圆形",
+                    "tall" => "竖长方形",
+                    _ => "横长方形",
+                };
+                return format!("主体已对齐{label}关键线");
+            }
+            if let Some(issues) = o.get("issues").and_then(Value::as_array) {
+                let warnings = issues.iter().filter(|i| i["level"] == "warn").count();
+                return if warnings > 0 {
+                    format!("设计检查：{warnings} 项需要修改")
+                } else {
+                    format!("设计检查：{} 条建议", issues.len())
+                };
+            }
+            if let Some(moved) = o.get("moved").and_then(Value::as_array) {
+                return format!(
+                    "整体平移 ({}, {})",
+                    moved.first().and_then(Value::as_f64).unwrap_or(0.0).round(),
+                    moved.get(1).and_then(Value::as_f64).unwrap_or(0.0).round()
+                );
+            }
+            if let (Some(ids), Some(n)) = (o.get("ids").and_then(Value::as_array), o.get("filled").and_then(Value::as_u64)) {
+                return if o.get("color").is_some_and(Value::is_null) {
+                    format!("造型落笔：新增 {} 个图形，镂空 {n} 块区域", ids.len())
+                } else {
+                    format!("造型落笔：新增 {} 个图形，填充 {n} 块区域", ids.len())
+                };
             }
             if let Some(ids) = o.get("ids").and_then(Value::as_array) {
                 return format!("新增 {} 个图形", ids.len());
@@ -133,11 +168,21 @@ pub fn run_turn(
     if history.len() > threshold {
         compact(cfg, &mut history, &mut summary, input.doc_path.as_deref(), &send, request);
     }
-    let mut messages = vec![Message::system(&prompt::system_prompt_with(summary.as_deref()))];
+    let mut messages = vec![Message::system(&prompt::system_prompt_with(
+        summary.as_deref(),
+        input.direction.as_ref(),
+        // 画板上已有内容时，带着设计方向的这一回合是一次重新设计
+        !doc.shapes.is_empty() || doc.filled_face_count() > 0,
+    ))];
     messages.extend(history);
     // 本回合新增的消息（用户消息 + 助手/工具往返）从这里开始，结束时追加进会话文件
     let persist_from = messages.len();
     messages.push(Message::user(&input.user_message));
+    // 设计方向同时写进对话：之后各轮都能看到这次的方向，重新打开项目时也会显示
+    if let Some(d) = &input.direction {
+        messages.push(Message::user(&d.message()));
+        send(AgentEvent::Direction(d.label()));
+    }
     // 落盘本回合新增消息；失败只提醒，不影响对话
     let persist = |messages: &[Message]| {
         if let Some(path) = input.doc_path.as_deref() {
@@ -148,6 +193,8 @@ pub fn run_turn(
     };
     let schemas = tools::schemas();
     let mut doc = doc;
+    // 本回合已执行的工具次数：随每个工具结果返回给模型，让它知道何时该收手
+    let calls = std::cell::Cell::new(0usize);
 
     for _ in 0..cfg.max_tool_rounds {
         // 真流式 + 工具即到即执行：文字逐段发给 UI；工具参数一流完整（ToolReady）
@@ -169,7 +216,7 @@ pub fn run_turn(
                     // 流中被取消：跳过执行，流结束后统一收尾
                     if !cancel.load(Ordering::Relaxed) {
                         let e = &mut *exec.borrow_mut();
-                        let payload = execute_tool(&mut e.doc, &call, &send);
+                        let payload = execute_tool(&mut e.doc, &call, &send, &calls);
                         e.tool_msgs.push(Message::tool(&call.id, payload.to_string()));
                     }
                 }
@@ -228,7 +275,7 @@ pub fn run_turn(
             if i < executed {
                 continue;
             }
-            let payload = execute_tool(&mut doc, &call, &send);
+            let payload = execute_tool(&mut doc, &call, &send, &calls);
             messages.push(Message::tool(&call.id, payload.to_string()));
         }
     }
@@ -246,7 +293,7 @@ struct EagerExec {
 }
 
 /// 执行一次工具调用并发出对应事件（ToolStart/DocChanged/ToolEnd）；返回给模型的结果。
-fn execute_tool(doc: &mut Document, call: &ToolCall, send: &dyn Fn(AgentEvent)) -> Value {
+fn execute_tool(doc: &mut Document, call: &ToolCall, send: &dyn Fn(AgentEvent), calls: &std::cell::Cell<usize>) -> Value {
     let args = call.args().unwrap_or(serde_json::json!({}));
     send(AgentEvent::ToolStart {
         name: call.function.name.clone(),
@@ -254,7 +301,16 @@ fn execute_tool(doc: &mut Document, call: &ToolCall, send: &dyn Fn(AgentEvent)) 
     });
     let before = doc.clone();
     let (ok, payload) = match tools::execute(doc, call) {
-        Ok(v) => (true, v),
+        Ok(v) => {
+            let n = calls.get() + 1;
+            calls.set(n);
+            // 成功的结果带上本回合的调用次数（方法论的"适可而止"以此为准）
+            let mut v = v;
+            if let Some(o) = v.as_object_mut() {
+                o.insert("tool_calls".into(), Value::from(n));
+            }
+            (true, v)
+        }
         Err(e) => (false, serde_json::json!({ "error": e })),
     };
     // 只读工具（list_*/preview）不产生文档变更事件

@@ -42,9 +42,17 @@ class H(BaseHTTPRequestHandler):
         elif n == 3:
             out = tool_call_stream("c4", "fill_similar", {"x": 512, "y": 512, "color": "gold"})
         elif n == 4:
-            out = tool_call_stream("c5", "preview", {})
+            out = tool_call_stream("c5", "fit_design", {})
+        elif n == 5:
+            out = tool_call_stream("c6", "add_motif", {"kind": "ring", "size": 470, "thickness": 24, "color": "gold"})
+        elif n == 6:
+            out = tool_call_stream("c7", "fit_design", {})
+        elif n == 7:
+            out = tool_call_stream("c8", "check_design", {})
+        elif n == 8:
+            out = tool_call_stream("c9", "preview", {})
         else:
-            out = text_stream("这是一个用 **重叠圆阵** 构成的标志：中心区域用深蓝填充，周围相似的花瓣区域用金色，形成向外绽放的对称图案。需要我调整配色或密度吗？")
+            out = text_stream("这是一个用 **重叠圆阵** 构成的标志：中心区域用深蓝填充，周围相似的花瓣区域用金色，外面围一圈细环。需要我调整配色或密度吗？")
             STATE["n"] = 0
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

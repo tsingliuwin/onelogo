@@ -5,7 +5,7 @@ use crate::agent::llm::ToolCall;
 use crate::color::Rgb;
 use crate::geometry::Pt;
 use crate::model::templates::Pattern;
-use crate::model::{Command, Document, Outcome, ShapeGeom, ShapeId};
+use crate::model::{Command, Document, Motif, Outcome, ShapeGeom, ShapeId};
 use serde_json::{json, Value};
 use std::f64::consts::PI;
 
@@ -81,6 +81,18 @@ pub fn schemas() -> Value {
             "step_deg": { "type": "number", "description": "rotated_polygons 每份旋转的角度" },
             "start_deg": { "type": "number", "description": "golden_circles 的起始方向角" }
         })]), &["kind"])),
+        tool("add_motif", "一步画出常用造型并上色：引擎自动画出它的构建图形，并给造型覆盖的每一块区域填色（被已有图形切开的每一块都会填到）。kind：disc 圆、ring 圆环、arc 弧线、sector 扇形、crescent 月牙、leaf 叶片（count 大于 1 时是绕中心排列的花瓣）、pill 胶囊、cross 十字、poly 正多边形（给 thickness 则是空心的多边形环）、rays 放射线、dots 圆点环、star 星形、bars 平行条纹、pin 定位标记、drop 水滴、wave 波浪。color 为 null 时不上色，而是清除造型范围内的填色，用来镂空，或在实形上切出条纹、缺口、负空间。", obj(json!({
+            "kind": { "type": "string", "enum": ["disc", "ring", "arc", "sector", "crescent", "leaf", "pill", "cross", "poly", "rays", "dots", "star", "bars", "pin", "drop", "wave"] },
+            "x": { "type": "number", "description": "中心的 x 坐标，省略时为画板中心 512" },
+            "y": { "type": "number", "description": "中心的 y 坐标，省略时为画板中心 512" },
+            "size": { "type": "number", "description": "基准尺寸：多数造型是外半径；叶片 / 胶囊 / 十字 / 条纹是半长；波浪是振幅（波峰到中轴的距离）" },
+            "rotation_deg": { "type": "number", "description": "方向角（度，正值顺时针）：弧线与扇形的起始边、月牙开口的方向、叶片 / 胶囊 / 条纹的轴向、定位标记与水滴的尖端方向，默认 0" },
+            "thickness": { "type": "number", "description": "粗细：圆环与弧线的线宽、叶片的宽度、胶囊 / 十字 / 波浪的厚度、条纹的条宽、放射线与圆点的粗细、多边形环的内外半径差。省略时用各自的常规比例" },
+            "span_deg": { "type": "number", "description": "弧线 / 扇形的角度范围（默认弧线 240、扇形 90）" },
+            "count": { "type": "integer", "description": "数量：花瓣的片数、弧线 / 扇形的旋转份数、放射线 / 圆点 / 条纹的个数、多边形的边数（默认 6）、星形的角数（默认 5，5–12）、波浪的段数（默认 4）" },
+            "inner": { "type": "number", "description": "放射线离开中心的起点半径；条纹之间的间隙宽（默认等于条宽）" },
+            "color": { "type": ["string", "null"], "description": "填色，十六进制或颜色名；null 表示清除填色（镂空）" }
+        }), &["kind", "size", "color"])),
         tool("move_shape", "平移一个构建图形。", obj(json!({
             "id": { "type": "integer" }, "dx": { "type": "number" }, "dy": { "type": "number" }
         }), &["id", "dx", "dy"])),
@@ -99,7 +111,7 @@ pub fn schemas() -> Value {
         }), &[])),
         tool("list_shapes", "列出当前所有构建图形及其参数。", obj(json!({}), &[])),
         tool("list_regions", "列出画板被切分出的区域：每项给出严格位于区域内部的代表点 (x, y)、面积、边数、所在深度与填充状态。用代表点调用 fill_region。", obj(json!({
-            "min_area": { "type": "number", "description": "只列面积不小于此值的区域" },
+            "min_area": { "type": "number", "description": "只列面积不小于此值的区域（默认 100，碎小的面不列出）" },
             "max_results": { "type": "integer", "description": "最多返回条数，默认 120（按面积降序）" },
             "unfilled_only": { "type": "boolean", "description": "只列未填色的区域，默认 false" }
         }), &[])),
@@ -117,6 +129,14 @@ pub fn schemas() -> Value {
             "color": { "type": ["string", "null"], "description": "背景色，null 表示透明" }
         }), &[])),
         tool("preview", "返回当前 logo 的 ASCII 预览（每个字母一种填色，'.' 为未填色）与统计，用于自检。", obj(json!({}), &[])),
+        tool("fit_design", "把整个构图（全部构建图形与填色）等比缩放并居中，使已填色的图形主体恰好落满一条关键线：logo 四周留出标准白边，体量与其他标志一致。初稿填色后调用一次；keyline 省略时按主体形状自动选择（接近方形的用方形关键线，圆润或带尖角的用圆形关键线，细长的用横 / 竖长方形关键线）。返回适配后的检查结果（issues）与最小使用尺寸，之后不必紧接着再调用 check_design。注意：构建图形伸出画板的部分原本被裁掉，整体缩放后可能进入画板而显现出来。", obj(json!({
+            "keyline": { "type": "string", "enum": ["auto", "square", "circle", "tall", "wide"], "description": "对齐哪条关键线，默认 auto" }
+        }), &[])),
+        tool("move_design", "整体平移全部构建图形与填色（不改变大小），用于光学重心的微调。", obj(json!({
+            "dx": { "type": "number", "description": "横向位移（向右为正）" },
+            "dy": { "type": "number", "description": "纵向位移（向下为正）" }
+        }), &["dx", "dy"])),
+        tool("check_design", "设计检查：对照商业级 logo 的标准给出数值和修改建议——主体大小与关键线的匹配、居中、面积重心、每种颜色在白色 / 黑色背景上的对比度与相邻颜色、小尺寸（64 / 48 / 32 / 24 / 16px）下各部分是否粘连或消失、最小细节、线条角度，并附 16px 与 32px 的单色剪影预览。issues 的每一项都带修法；初稿完成后调用，按建议修改后再检查。", obj(json!({}), &[])),
         tool("clear", "清空全部构建图形与填充，重新开始。", obj(json!({}), &[])),
     ])
 }
@@ -440,7 +460,8 @@ fn execute_named(doc: &mut Document, name: &str, args: &Value) -> Result<Value, 
         }
         "list_shapes" => Ok(json!(doc.shapes.iter().map(shape_json).collect::<Vec<_>>())),
         "list_regions" => {
-            let min_area = opt_f64(args, "min_area", 0.0);
+            // 默认不列碎面：相切处面积为零的面，代表点落在边界上，按点填色会填到相邻的区域
+            let min_area = opt_f64(args, "min_area", crate::model::MIN_FACE_AREA * 4.0);
             let max_results = opt_u32(args, "max_results", 120).clamp(1, 400) as usize;
             let unfilled_only = args.get("unfilled_only").and_then(Value::as_bool).unwrap_or(false);
             let mut idx: Vec<usize> = (0..doc.arrangement.faces.len())
@@ -503,6 +524,63 @@ fn execute_named(doc: &mut Document, name: &str, args: &Value) -> Result<Value, 
             Ok(json!({ "ok": true, "background": bg.map(|c| c.to_hex()) }))
         }
         "preview" => Ok(preview(doc, 40)),
+        "fit_design" => {
+            let keyline = args.get("keyline").and_then(Value::as_str).unwrap_or("auto");
+            let plan = crate::design::fit_plan(doc, keyline)?;
+            doc.execute(Command::TransformAll {
+                factor: plan.factor,
+                about: plan.about,
+                center: plan.center,
+            })?;
+            let ink = crate::design::ink(doc).ok_or("适配后没有已填色的区域")?;
+            let mut result = json!({
+                "ok": true,
+                "keyline": plan.keyline.name,
+                "scale": (plan.factor * 1000.0).round() / 1000.0,
+                "ink": ink_json(&ink),
+            });
+            // 顺带带上适配后的检查结果，省去紧跟着的一次 check_design
+            if let Ok(report) = crate::design::check(doc) {
+                result["issues"] = report["issues"].clone();
+                result["min_ok_px"] = report["small_size"]["min_ok_px"].clone();
+            }
+            Ok(result)
+        }
+        "add_motif" => {
+            let m = Motif {
+                kind: args.get("kind").and_then(Value::as_str).ok_or("缺少参数 `kind`")?.to_string(),
+                c: Pt::new(opt_f64(args, "x", 512.0), opt_f64(args, "y", 512.0)),
+                size: f64_arg(args, "size")?,
+                rotation_deg: opt_f64(args, "rotation_deg", 0.0),
+                thickness: args.get("thickness").and_then(Value::as_f64),
+                span_deg: args.get("span_deg").and_then(Value::as_f64),
+                count: args.get("count").and_then(Value::as_u64).map(|n| n as u32),
+                inner: args.get("inner").and_then(Value::as_f64),
+            };
+            // color 必须写明：漏掉时若按镂空处理，会把已有的填色清掉
+            let color = match args.get("color") {
+                Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(parse_color(s)?),
+                Some(_) => return Err("参数 `color` 应为颜色字符串或 null".into()),
+                None => return Err("缺少参数 `color`（填色，或用 null 表示镂空）".into()),
+            };
+            let stamp = crate::model::motifs::build(&m, color)?;
+            match doc.execute(Command::Stamp(stamp))? {
+                Outcome::Stamped { shapes, filled } => Ok(json!({
+                    "ok": true,
+                    "ids": shapes.iter().map(|i| i.0).collect::<Vec<_>>(),
+                    "filled": filled,
+                    "color": color.map(|c| c.to_hex()),
+                })),
+                _ => Ok(json!({ "ok": true, "ids": [], "filled": 0, "color": color.map(|c| c.to_hex()) })),
+            }
+        }
+        "move_design" => {
+            let d = Pt::new(f64_arg(args, "dx")?, f64_arg(args, "dy")?);
+            doc.execute(Command::TransformAll { factor: 1.0, about: Pt::default(), center: d })?;
+            Ok(json!({ "ok": true, "moved": [d.x, d.y] }))
+        }
+        "check_design" => crate::design::check(doc),
         "clear" => {
             doc.execute(Command::Clear)?;
             Ok(json!({ "ok": true }))
@@ -517,6 +595,20 @@ fn ids(outcome: &Outcome) -> Result<Value, String> {
         Outcome::Shapes(v) => Ok(ids_json(v)),
         _ => Ok(json!({ "ok": true })),
     }
+}
+
+/// 图形主体的外接框，坐标保留一位小数。
+fn ink_json(ink: &crate::design::Ink) -> Value {
+    let r = |v: f64| (v * 10.0).round() / 10.0;
+    let b = ink.bbox;
+    json!({
+        "x": r(b.x0),
+        "y": r(b.y0),
+        "w": r(b.width()),
+        "h": r(b.height()),
+        "cx": r(b.center().x),
+        "cy": r(b.center().y),
+    })
 }
 
 fn shape_id(args: &Value) -> Result<ShapeId, String> {

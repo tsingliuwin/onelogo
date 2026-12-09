@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod color;
+pub mod design;
 pub mod export;
 pub mod geometry;
 pub mod model;

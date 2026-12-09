@@ -40,11 +40,21 @@ pub fn render(
     fill_of: impl Fn(usize) -> Option<Rgb>,
     opts: &RenderOptions,
 ) -> Pixmap {
+    render_in(arr, fill_of, opts, None)
+}
+
+/// 同 [`render`]，但以 `viewport`（文档坐标）为取景范围；None 表示整个细分边界。
+pub fn render_in(
+    arr: &Arrangement,
+    fill_of: impl Fn(usize) -> Option<Rgb>,
+    opts: &RenderOptions,
+    viewport: Option<crate::geometry::Rect>,
+) -> Pixmap {
     let mut pixmap = Pixmap::new(opts.width, opts.height).expect("invalid pixmap size");
     if let Some(bg) = opts.background {
         pixmap.fill(skia_color(bg));
     }
-    let to_px = ToPx::fit(arr.bounds, opts.width, opts.height);
+    let to_px = ToPx::fit(viewport.unwrap_or(arr.bounds), opts.width, opts.height);
 
     // 同色面合并进一个路径（nonzero 规则），避免相邻面之间出现抗锯齿接缝
     let mut groups: Vec<(Rgb, Vec<usize>)> = Vec::new();

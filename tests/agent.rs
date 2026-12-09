@@ -163,6 +163,8 @@ fn turn_executes_tools_and_fills_region() {
     assert_eq!(done[2].tool_calls.as_ref().unwrap().len(), 2);
     assert_eq!(done[3].tool_call_id.as_deref(), Some("c1"));
     assert_eq!(done[4].tool_call_id.as_deref(), Some("c2"));
+    let last: Value = serde_json::from_str(&done[6].content).unwrap();
+    assert_eq!(last["tool_calls"], 3);
     assert_eq!(done[5].tool_calls.as_ref().unwrap().len(), 1);
     assert_eq!(done[6].tool_call_id.as_deref(), Some("c3"));
     assert_eq!(done[7].role, "assistant");
@@ -223,7 +225,110 @@ fn turn_executes_tools_as_they_stream() {
     assert_eq!(done[2].tool_calls.as_ref().unwrap().len(), 1);
     assert_eq!(done[3].tool_call_id.as_deref(), Some("c1"));
     assert_eq!(done[3].role, "tool");
+    // 工具结果带有本回合的调用次数，模型据此控制打磨的轮数
+    let payload: Value = serde_json::from_str(&done[3].content).unwrap();
+    assert_eq!(payload["tool_calls"], 1);
     assert_eq!(done[4].content, "完成");
+}
+
+#[test]
+fn turn_runs_the_methodology_flow() {
+    // 新流程走一遍：先黑白 → 适配关键线 → 检查 → 上色 → 再检查 → 交付说明
+    let script = vec![
+        tool_round(vec![
+            ToolCall::new("c1", "add_pattern", r#"{"kind":"concentric","r":300,"count":3,"ratio":0.6}"#),
+            ToolCall::new("c2", "fill_region", r##"{"x":512,"y":512,"color":"#111111"}"##),
+            // 黑白剪影：中心圆盘和最外圈的环
+            ToolCall::new("c2b", "fill_region", r##"{"x":752,"y":512,"color":"#111111"}"##),
+        ]),
+        tool_round(vec![ToolCall::new("c2c", "check_design", r#"{}"#)]),
+        tool_round(vec![ToolCall::new("c3", "fit_design", r#"{}"#)]),
+        tool_round(vec![ToolCall::new("c4", "check_design", r#"{}"#)]),
+        // 上色：适配后外环落在半径 282–469 之间
+        tool_round(vec![ToolCall::new("c5", "set_fill_color", r##"{"x":887,"y":512,"color":"#1B2A4A"}"##)]),
+        tool_round(vec![ToolCall::new("c6", "check_design", r#"{}"#)]),
+        vec![
+            LlmEvent::Delta("设计完成".into()),
+            LlmEvent::Done(onelogo::agent::llm::AssistantTurn {
+                text: "设计完成".into(),
+                tool_calls: vec![],
+            }),
+        ],
+    ];
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let doc = Document::new(Default::default());
+    let cancel = AtomicBool::new(false);
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput { user_message: "为一家咖啡馆设计极简 logo".into(), ..Default::default() },
+            doc,
+            &tx,
+            &scripted(script),
+            &cancel,
+        )
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(Some(ev)) = rx.try_next() {
+        events.push(ev);
+    }
+    let names: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolStart { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "add_pattern",
+            "fill_region",
+            "fill_region",
+            "check_design",
+            "fit_design",
+            "check_design",
+            "set_fill_color",
+            "check_design",
+        ]
+    );
+    assert!(events.iter().all(|e| !matches!(e, AgentEvent::ToolEnd { ok: false, .. })));
+    // 聊天面板里的摘要
+    let summaries: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolEnd { summary, .. } => Some(summary.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(summaries.iter().any(|s| s == "主体已对齐圆形关键线"), "{summaries:?}");
+    assert!(summaries.iter().any(|s| s.starts_with("设计检查：")), "{summaries:?}");
+    // 适配会改动文档：画布随之更新
+    let doc_changes = events.iter().filter(|e| matches!(e, AgentEvent::DocChanged(_))).count();
+    assert_eq!(doc_changes, 5, "add_pattern, two fills, fit_design, set_fill_color");
+    let last = events.iter().rev().find_map(|e| match e {
+        AgentEvent::DocChanged(d) => Some(d.clone()),
+        _ => None,
+    }).expect("doc");
+    let color_at = |d: &Document, x: f64, y: f64| {
+        d.face_at(onelogo::geometry::Pt::new(x, y)).and_then(|f| d.fill_color_of_face(f)).map(|c| c.to_hex())
+    };
+    assert_eq!(color_at(&last, 512.0, 512.0).as_deref(), Some("#111111"));
+    assert_eq!(color_at(&last, 887.0, 512.0).as_deref(), Some("#1B2A4A"));
+    assert_eq!(color_at(&last, 737.0, 512.0), None);
+    // 第二次检查：主体已经对齐关键线
+    let done = events.iter().rev().find_map(|e| match e {
+        AgentEvent::Done { messages, .. } => Some(messages.clone()),
+        _ => None,
+    }).expect("done");
+    let checks: Vec<&Message> = done.iter().filter(|m| m.role == "tool" && m.content.contains("preview_16")).collect();
+    // 三次检查：适配之前主体偏小，适配之后不再有这个问题
+    assert_eq!(checks.len(), 3);
+    assert!(checks[0].content.contains("整体偏小"));
+    assert!(checks[1].content.contains("\"keyline\":{\"name\":\"circle\""));
+    assert!(!checks[1].content.contains("整体偏小"));
+    assert!(!checks[2].content.contains("整体偏小"));
 }
 
 #[test]
@@ -282,6 +387,263 @@ fn tools_cover_the_workflow() {
     let cleared = tools::execute(&mut doc, &call("clear", json!({}))).unwrap();
     assert_eq!(cleared["ok"], true);
     assert!(doc.shapes.is_empty());
+}
+
+#[test]
+fn design_tools_check_fit_and_move() {
+    use onelogo::geometry::Pt;
+    // 同心圆：中心圆盘填深蓝，外环填金色，中间一圈留空
+    let call = |name: &str, args: Value| ToolCall::new("t", name, args.to_string());
+    let mut doc = Document::new(Default::default());
+    tools::execute(&mut doc, &call("add_pattern", json!({"kind":"concentric","r":300,"count":3,"ratio":0.6}))).unwrap();
+    tools::execute(&mut doc, &call("fill_region", json!({"x":512,"y":512,"color":"#1B2A4A"}))).unwrap();
+    tools::execute(&mut doc, &call("fill_region", json!({"x":752,"y":512,"color":"#D4A017"}))).unwrap();
+
+    // 检查：主体只有 600 宽，远小于关键线
+    let before = tools::execute(&mut doc, &call("check_design", json!({}))).unwrap();
+    assert_eq!(before["ink"]["w"], 600.0);
+    assert_eq!(before["keyline"]["name"], "circle");
+    assert_eq!(before["small_size"]["min_ok_px"], 16);
+    let messages: Vec<&str> = before["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["msg"].as_str().unwrap())
+        .collect();
+    assert!(messages.iter().any(|m| m.contains("整体偏小")), "{messages:?}");
+
+    // 适配关键线：整体等比放大并居中
+    let fitted = tools::execute(&mut doc, &call("fit_design", json!({}))).unwrap();
+    assert_eq!(fitted["keyline"], "circle");
+    // 适配的结果自带检查结论，不必紧接着再检查一次
+    assert!(fitted["issues"].is_array());
+    assert_eq!(fitted["min_ok_px"], 16);
+    let w = fitted["ink"]["w"].as_f64().unwrap();
+    assert!((w - 176.0 * 1024.0 / 192.0).abs() < 0.2, "ink width {w}");
+    assert_eq!(fitted["ink"]["cx"], 512.0);
+    assert_eq!(fitted["ink"]["cy"], 512.0);
+    // 填色严格跟着各自的区域走：中心还是深蓝、外环还是金色，中间那圈仍然是空的
+    let color_at = |doc: &Document, x: f64, y: f64| {
+        doc.face_at(Pt::new(x, y)).and_then(|f| doc.fill_color_of_face(f)).map(|c| c.to_hex())
+    };
+    let k = w / 600.0;
+    assert_eq!(color_at(&doc, 512.0, 512.0).as_deref(), Some("#1B2A4A"));
+    assert_eq!(color_at(&doc, 512.0 + 240.0 * k, 512.0).as_deref(), Some("#D4A017"));
+    assert_eq!(color_at(&doc, 512.0 + 144.0 * k, 512.0), None, "留空的一圈不能被染色");
+
+    // 再检查：大小已经合格
+    let after = tools::execute(&mut doc, &call("check_design", json!({}))).unwrap();
+    let messages: Vec<&str> = after["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["msg"].as_str().unwrap())
+        .collect();
+    assert!(!messages.iter().any(|m| m.contains("整体偏小")), "{messages:?}");
+    let colors: Vec<&str> = after["colors"].as_array().unwrap().iter().map(|c| c["hex"].as_str().unwrap()).collect();
+    // 颜色按面积从大到小排列：金色外环比中心圆盘大
+    assert_eq!(colors, vec!["#D4A017", "#1B2A4A"]);
+    assert_eq!(after["colors"][0]["rgb"], json!([212, 160, 23]));
+
+    // 整体平移
+    tools::execute(&mut doc, &call("move_design", json!({"dx":0,"dy":-20}))).unwrap();
+    let moved = tools::execute(&mut doc, &call("check_design", json!({}))).unwrap();
+    assert_eq!(moved["ink"]["cy"], 492.0);
+    assert_eq!(moved["ink"]["w"], after["ink"]["w"]);
+    assert_eq!(color_at(&doc, 512.0, 492.0).as_deref(), Some("#1B2A4A"));
+
+    // 错误路径
+    assert!(tools::execute(&mut doc, &call("fit_design", json!({"keyline":"nope"}))).is_err());
+    let mut empty = Document::new(Default::default());
+    assert!(tools::execute(&mut empty, &call("check_design", json!({}))).is_err());
+    assert!(tools::execute(&mut empty, &call("fit_design", json!({}))).is_err());
+}
+
+#[test]
+fn prompt_is_the_methodology_guide_and_names_every_tool() {
+    let prompt = onelogo::agent::prompt::SYSTEM_PROMPT;
+    assert!(prompt.contains("商业级几何 Logo 设计方法论与规范指南"));
+    assert!(prompt.contains("关键线") && prompt.contains("先黑白，后色彩"));
+    // 方法论里提到的工具必须都存在：文档与工具清单保持同步
+    for t in tools::schemas().as_array().unwrap() {
+        let name = t["function"]["name"].as_str().unwrap();
+        assert!(prompt.contains(name), "方法论没有提到工具 {name}");
+    }
+    // 方法论要求先发散、排除套路，并且不再用示例颜色固定配色
+    assert!(prompt.contains("想出至少 5 个互不相同的构思") && prompt.contains("排除套路"));
+    assert!(!prompt.contains("#1B2A4A"), "示例颜色会把所有配色引向同一种蓝");
+    // 压缩摘要与设计方向并入系统提示词
+    let with = onelogo::agent::prompt::system_prompt_with(Some("先前摘要"), None, false);
+    assert!(with.starts_with(prompt));
+    assert!(with.ends_with("先前摘要"));
+    assert_eq!(onelogo::agent::prompt::system_prompt_with(None, None, false), prompt);
+}
+
+#[test]
+fn add_motif_tool_stamps_fills_and_cuts() {
+    let mut doc = Document::new(Default::default());
+    let call = ToolCall::new("c1", "add_motif", r##"{"kind":"star","size":300,"count":5,"rotation_deg":-90,"color":"#B5541C"}"##);
+    let out = tools::execute(&mut doc, &call).unwrap();
+    assert_eq!(out["ids"].as_array().unwrap().len(), 5);
+    assert_eq!(out["filled"], 6, "五个尖角与中心");
+    assert_eq!(session::summarize(&out), "造型落笔：新增 5 个图形，填充 6 块区域");
+    let ink = |d: &Document, x: f64, y: f64| {
+        d.face_at(onelogo::geometry::Pt::new(x, y)).and_then(|f| d.fill_color_of_face(f)).map(|c| c.to_hex())
+    };
+    assert_eq!(ink(&doc, 512.0, 512.0 - 250.0).as_deref(), Some("#B5541C"));
+
+    // color 为 null：在已有的星形上切出横向条纹（镂空）
+    let call = ToolCall::new("c2", "add_motif", r#"{"kind":"bars","size":300,"count":5,"color":null}"#);
+    let out = tools::execute(&mut doc, &call).unwrap();
+    assert_eq!(session::summarize(&out), "造型落笔：新增 5 个图形，镂空 10 块区域");
+    assert!(ink(&doc, 512.0, 512.0).is_none(), "条纹经过的间隙被镂空");
+
+    // 参数不合法时给出原因，画板不变
+    let before = doc.clone();
+    let call = ToolCall::new("c3", "add_motif", r#"{"kind":"ring","size":300,"thickness":500,"color":"navy"}"#);
+    let err = tools::execute(&mut doc, &call).unwrap_err();
+    assert!(err.contains("thickness"), "{err}");
+    assert_eq!(doc, before);
+    let call = ToolCall::new("c4", "add_motif", r#"{"kind":"blob","size":300,"color":"navy"}"#);
+    assert!(tools::execute(&mut doc, &call).unwrap_err().contains("未知造型"));
+}
+
+#[test]
+fn region_listing_skips_slivers_at_tangencies() {
+    // 相切处的碎面：代表点在边界上，列出来会让模型按点填色时填到相邻的大面（比如背景）上
+    let mut doc = Document::new(Default::default());
+    tools::execute(&mut doc, &ToolCall::new("c", "add_motif", r#"{"kind":"pin","size":500,"rotation_deg":33,"color":null}"#)).unwrap();
+    let listed = tools::execute(&mut doc, &ToolCall::new("c", "list_regions", r#"{}"#)).unwrap();
+    let regions = listed["regions"].as_array().unwrap();
+    assert!(regions.iter().all(|r| r["area"].as_f64().unwrap() >= 100.0), "{regions:?}");
+    let outer = doc.face_at(onelogo::geometry::Pt::new(5.0, 5.0)).unwrap();
+    assert!(regions.iter().any(|r| r["id"].as_u64().unwrap() == outer as u64), "背景本身是一个正常的区域，照常列出");
+    assert!(regions.iter().all(|r| r["id"].as_u64().unwrap() != 3), "面积为零的碎面不列出");
+    // 按列出的代表点逐个给其余区域填色，背景始终不受影响
+    for r in regions.iter().filter(|r| r["id"].as_u64().unwrap() != outer as u64) {
+        let (x, y) = (r["x"].as_f64().unwrap(), r["y"].as_f64().unwrap());
+        let id = r["id"].as_u64().unwrap() as usize;
+        tools::execute(&mut doc, &ToolCall::new("c", "fill_region", &format!(r#"{{"x":{x},"y":{y},"color":"navy"}}"#))).unwrap();
+        assert!(doc.fill_color_of_face(id).is_some(), "填 ({x}, {y}) 应当落在区域 {id} 上");
+        assert!(doc.fill_color_of_face(outer).is_none(), "填 ({x}, {y}) 时背景被填色");
+    }
+    // 明确要碎面时仍然可以列出
+    let all = tools::execute(&mut doc, &ToolCall::new("c", "list_regions", r#"{"min_area":0}"#)).unwrap();
+    assert!(all["total"].as_u64().unwrap() > regions.len() as u64);
+}
+
+#[test]
+fn design_direction_reaches_the_model_and_the_chat() {
+    use onelogo::agent::direction::{CreativeDirection, MARK};
+    let direction = CreativeDirection::from_seed(3);
+    let (composition, palette) = (direction.composition, direction.palette);
+    // 画板是空的：直接按方向设计
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen2 = seen.clone();
+    let request = move |_cfg: &LlmConfig, msgs: &[Message], _t: &Value, sink: &mut dyn FnMut(LlmEvent)| {
+        *seen2.lock().unwrap() = msgs[0].content.clone();
+        sink(LlmEvent::Done(onelogo::agent::llm::AssistantTurn { text: "完成".into(), tool_calls: vec![] }));
+        Ok(())
+    };
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let cancel = AtomicBool::new(false);
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput { user_message: "设计一个咖啡品牌的 logo".into(), direction: Some(direction), ..Default::default() },
+            Document::new(Default::default()),
+            &tx,
+            &request,
+            &cancel,
+        )
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(Some(ev)) = rx.try_next() {
+        events.push(ev);
+    }
+    let system = seen.lock().unwrap().clone();
+    assert!(system.contains("本次设计方向"));
+    assert!(system.contains(&format!("构图：{composition}。")));
+    assert!(system.contains(palette));
+    assert!(!system.contains("这是一次重新设计"), "空画板上不是重新设计");
+    // 面板里显示为一张卡片
+    assert!(matches!(events.first(), Some(AgentEvent::Direction(t)) if t.starts_with("本次设计方向：")));
+    let messages = match events.into_iter().find(|e| matches!(e, AgentEvent::Done { .. })) {
+        Some(AgentEvent::Done { messages, .. }) => messages,
+        _ => panic!("no done"),
+    };
+    // system + 用户需求 + 方向（写进对话，之后各轮可见）+ 助手
+    assert_eq!(messages.len(), 4);
+    assert!(messages[2].content.starts_with(MARK));
+    let items = onelogo::ui::chat::items_from_messages(&messages[1..]);
+    assert!(matches!(&items[1], onelogo::ui::chat::ChatItem::Direction(t) if t.starts_with("本次设计方向：")));
+
+    // 画板上已有内容：带着方向的这一回合是重新设计，先清空
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen2 = seen.clone();
+    let request = move |_cfg: &LlmConfig, msgs: &[Message], _t: &Value, sink: &mut dyn FnMut(LlmEvent)| {
+        *seen2.lock().unwrap() = msgs[0].content.clone();
+        sink(LlmEvent::Done(onelogo::agent::llm::AssistantTurn { text: "完成".into(), tool_calls: vec![] }));
+        Ok(())
+    };
+    let mut doc = Document::new(Default::default());
+    tools::execute(&mut doc, &ToolCall::new("c", "add_motif", r#"{"kind":"disc","size":300,"color":"navy"}"#)).unwrap();
+    let (tx, _rx) = futures::channel::mpsc::unbounded();
+    session::run_turn(
+        &LlmConfig::default(),
+        TurnInput { user_message: "换一个方向".into(), direction: Some(CreativeDirection::from_seed(9)), ..Default::default() },
+        doc,
+        &tx,
+        &request,
+        &AtomicBool::new(false),
+    );
+    assert!(seen.lock().unwrap().contains("这是一次重新设计") && seen.lock().unwrap().contains("先调用 clear"));
+
+    // 没有方向的一回合：提示词保持原样
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen2 = seen.clone();
+    let request = move |_cfg: &LlmConfig, msgs: &[Message], _t: &Value, sink: &mut dyn FnMut(LlmEvent)| {
+        *seen2.lock().unwrap() = msgs[0].content.clone();
+        sink(LlmEvent::Done(onelogo::agent::llm::AssistantTurn { text: "完成".into(), tool_calls: vec![] }));
+        Ok(())
+    };
+    let (tx, _rx) = futures::channel::mpsc::unbounded();
+    session::run_turn(
+        &LlmConfig::default(),
+        TurnInput { user_message: "把颜色改成红色".into(), ..Default::default() },
+        Document::new(Default::default()),
+        &tx,
+        &request,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(*seen.lock().unwrap(), onelogo::agent::prompt::SYSTEM_PROMPT);
+}
+
+#[test]
+fn clear_after_filling_does_not_panic() {
+    // 回归：clear 清空填充后沿用通用重算，其中的"填充继承"会按旧的"面 → 填充"映射
+    // 去取已经被清掉的填充，真实模型清空重来时因此崩溃（数组越界）
+    let empty = Document::new(Default::default());
+    let probe = empty.arrangement.faces[0].sample; // 空画板唯一区域的代表点
+    let call = |name: &str, args: Value| ToolCall::new("t", name, args.to_string());
+    let mut doc = Document::new(Default::default());
+    tools::execute(
+        &mut doc,
+        &call("add_circle", json!({"x":probe.x,"y":probe.y,"r":300})),
+    )
+    .unwrap();
+    tools::execute(&mut doc, &call("fill_region", json!({"x":probe.x,"y":probe.y,"color":"#111111"}))).unwrap();
+    assert!(doc.fill_color_of_face(doc.face_at(probe).unwrap()).is_some());
+
+    tools::execute(&mut doc, &call("clear", json!({}))).unwrap();
+    assert!(doc.shapes.is_empty() && doc.fills.is_empty());
+    assert_eq!(doc.arrangement.faces.len(), 1);
+    assert!(doc.face_fill.iter().all(|f| f.is_none()));
+    // 清空之后可以正常重新开始
+    tools::execute(&mut doc, &call("add_circle", json!({"x":512,"y":512,"r":300}))).unwrap();
+    tools::execute(&mut doc, &call("fill_region", json!({"x":512,"y":512,"color":"navy"}))).unwrap();
+    assert_eq!(doc.filled_face_count(), 1);
 }
 
 #[test]

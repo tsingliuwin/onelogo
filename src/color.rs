@@ -118,6 +118,24 @@ impl Rgb {
         }
     }
 
+    /// WCAG 对比度（1:1 – 21:1）。
+    pub fn contrast_ratio(self, o: Rgb) -> f32 {
+        let (a, b) = (self.luminance(), o.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// 近似 CMYK（各分量 0–100）：由 sRGB 分量直接换算，没有做色彩管理，
+    /// 只能作为规范文档里的参考值，印刷前需要打样。
+    pub fn to_cmyk(self) -> [u8; 4] {
+        let [r, g, b, _] = self.to_rgba();
+        let k = 1.0 - r.max(g).max(b);
+        if k >= 1.0 {
+            return [0, 0, 0, 100];
+        }
+        let of = |c: f32| ((1.0 - c - k) / (1.0 - k) * 100.0).round() as u8;
+        [of(r), of(g), of(b), (k * 100.0).round() as u8]
+    }
+
     pub fn mix(self, o: Rgb, t: f32) -> Rgb {
         let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
         Rgb::rgb(

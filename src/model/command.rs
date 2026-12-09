@@ -2,6 +2,7 @@
 
 use crate::color::Rgb;
 use crate::geometry::{Pt, Vc};
+use crate::model::motifs::Stamp;
 use crate::model::shapes::{ShapeGeom, ShapeId};
 use crate::model::templates::Pattern;
 
@@ -9,6 +10,8 @@ use crate::model::templates::Pattern;
 pub enum Command {
     AddShape(ShapeGeom),
     AddPattern(Pattern),
+    /// 用一组构建图形拼出造型，并给造型覆盖的区域填色（None 为清除填色，即镂空）。
+    Stamp(Stamp),
     RemoveShape(ShapeId),
     MoveShape(ShapeId, Vc),
     RotateShape(ShapeId, f64),
@@ -16,6 +19,9 @@ pub enum Command {
     SetShapeVisible(ShapeId, bool),
     /// 关于画板中心线镜像一组图形（horizontal=true 为左右镜像）。
     MirrorShapes { ids: Vec<ShapeId>, horizontal: bool },
+    /// 整体等比缩放并平移：每一点 p 变为 center + factor·(p − about)。
+    /// 全部构建图形（含隐藏的）与填充种子点一起变换。
+    TransformAll { factor: f64, about: Pt, center: Pt },
     /// 点击区域：未填充则填色，已填充则取消。
     ToggleFill { p: Pt, color: Rgb },
     Unfill { p: Pt },
@@ -37,6 +43,8 @@ pub enum Outcome {
     Filled(bool),
     /// FillSimilar 受影响（填充 / 改色 / 取消）的面数。
     FilledFaces(usize),
+    /// 造型落笔：加入的图形与填色（或清除填色）的区域数。
+    Stamped { shapes: Vec<ShapeId>, filled: usize },
     Changed,
     Noop,
 }

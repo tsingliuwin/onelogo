@@ -781,6 +781,11 @@ impl Workspace {
         if self.draft_dir.is_none() {
             self.history.record(self.doc.clone());
         }
+        // 当前文件的对话还在跑：转入后台继续；空白画布配一段新的对话
+        self.stash_active_run();
+        self.chat.clear();
+        self.chat_messages.clear();
+        self.chat_summary = None;
         self.doc = Document::new(Default::default());
         self.bg_preview = crate::ui::painter::BgPreview::Original;
         self.selection.clear();

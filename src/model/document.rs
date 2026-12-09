@@ -128,7 +128,9 @@ impl Document {
                 .find(|(_, of)| {
                     of.bbox.contains(f.sample) && of.contains(&old_arr.pieces, f.sample)
                 })
-                .and_then(|(oi, _)| old_face_fill.get(oi).copied().flatten());
+                .and_then(|(oi, _)| old_face_fill.get(oi).copied().flatten())
+                // 旧映射指向的填充必须还在（例如先清空填充再重算的场合就没有可继承的）
+                .filter(|fi| *fi < self.fills.len());
             if let Some(fi) = inherited {
                 let color = self.fills[fi].color;
                 self.fills.push(Fill {
@@ -230,6 +232,55 @@ impl Document {
                 self.recompute();
                 Ok(Outcome::Shapes(ids))
             }
+            Command::Stamp(stamp) => {
+                let mut ids = Vec::with_capacity(stamp.shapes.len());
+                for g in stamp.shapes {
+                    let id = self.next_shape_id();
+                    self.shapes.push(Shape::new(id, g));
+                    ids.push(id);
+                }
+                self.recompute();
+                // 造型范围内的每个面都要处理：已有的构建线可能把造型切成几块，
+                // 只认一个代表点会漏掉其中的某几块。按面的序号处理而不是按代表点定位：
+                // 相切处会有面积为零的碎面，它的代表点落在边界上，按点定位会落到
+                // 旁边的大面上（例如把整个背景填上色）。
+                let targets: Vec<usize> = self
+                    .arrangement
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.area >= super::MIN_FACE_AREA && stamp.region.contains(f.sample))
+                    .map(|(i, _)| i)
+                    .collect();
+                let mut filled = 0;
+                for face in targets {
+                    match stamp.color {
+                        Some(color) => match self.face_fill[face] {
+                            Some(fi) => {
+                                if self.fills[fi].color != color {
+                                    self.fills[fi].color = color;
+                                    filled += 1;
+                                }
+                            }
+                            None => {
+                                self.fill_face(face, color);
+                                filled += 1;
+                            }
+                        },
+                        None => {
+                            if let Some(fi) = self.face_fill[face] {
+                                self.remove_fill(fi);
+                                filled += 1;
+                            }
+                        }
+                    }
+                }
+                if ids.is_empty() && filled == 0 {
+                    Ok(Outcome::Noop)
+                } else {
+                    Ok(Outcome::Stamped { shapes: ids, filled })
+                }
+            }
             Command::RemoveShape(id) => {
                 let n = self.shapes.len();
                 self.shapes.retain(|s| s.id != id);
@@ -303,6 +354,29 @@ impl Document {
                 } else {
                     Ok(Outcome::Noop)
                 }
+            }
+            Command::TransformAll { factor, about, center } => {
+                if !factor.is_finite() || factor <= 0.0 {
+                    return Err("缩放系数必须是正数".into());
+                }
+                if factor == 1.0 && about == center {
+                    return Ok(Outcome::Noop);
+                }
+                for s in &mut self.shapes {
+                    let c = s.geom.center();
+                    s.geom.scale(factor);
+                    let target = center + (c - about) * factor;
+                    s.geom.translate(target.x - c.x, target.y - c.y);
+                }
+                for fill in &mut self.fills {
+                    fill.seed = center + (fill.seed - about) * factor;
+                }
+                // 整体相似变换后新旧面一一对应，填充只按种子点重新落位。不走 recompute 的
+                // "继承"：那是为局部改动设计的，在这里会把颜色漏到碰巧落在旧填充上的区域。
+                let arr = Arc::new(Arrangement::build(self.bounds(), &self.boundaries()));
+                self.arrangement = arr;
+                self.rebuild_face_fill();
+                Ok(Outcome::Changed)
             }
             Command::ToggleFill { p, color } => {
                 let face = self.face_or_err(p)?;
@@ -388,7 +462,11 @@ impl Document {
                 }
                 self.shapes.clear();
                 self.fills.clear();
-                self.recompute();
+                // 空画板只有一个区域，直接重建即可。不能走 recompute：它的"填充继承"
+                // 会按清空之前的映射去取已经不存在的填充。
+                let arr = Arc::new(Arrangement::build(self.bounds(), &[]));
+                self.arrangement = arr;
+                self.face_fill = vec![None; self.arrangement.faces.len()];
                 Ok(Outcome::Changed)
             }
         }

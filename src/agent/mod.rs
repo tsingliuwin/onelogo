@@ -2,6 +2,7 @@
 //! 不依赖 UI 库，可用假请求函数做自动化测试。
 
 pub mod config;
+pub mod direction;
 pub mod llm;
 pub mod prompt;
 pub mod session;

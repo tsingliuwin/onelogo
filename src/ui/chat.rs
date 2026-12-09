@@ -32,6 +32,8 @@ pub enum ChatItem {
     Error(String),
     /// 进度提示（限流重试等），灰字一行。
     Notice(String),
+    /// 这一次的设计方向（应用随机指定），一张卡片。
+    Direction(String),
     /// 分隔线：其上的早期对话已被压缩为摘要（展示保留全部历史）。
     Compacted,
 }
@@ -61,9 +63,9 @@ const CHAT_LOG_ID: &str = "chat-log";
 
 /// 空状态展示的三个示例需求，点击即填入输入框。
 const EXAMPLES: [&str; 3] = [
-    "用重叠圆阵设计咖啡品牌的极简标志",
-    "黄金圆螺线构图，蓝金配色",
-    "为科技公司设计对称几何标志",
+    "为一家独立咖啡馆设计 logo",
+    "给少儿编程品牌设计一个标志，活泼一点",
+    "为户外运动品牌设计标志，要有动感",
 ];
 
 /// 把 JSON 参数压成一行短文本。
@@ -102,6 +104,14 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
         }
         AgentEvent::Compacting => {
             run.compressing = true;
+        }
+        AgentEvent::Direction(text) => {
+            // 设计方向卡片排在用户消息之后、助手的说明之前
+            if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
+            {
+                run.chat.pop();
+            }
+            run.chat.push(ChatItem::Direction(text.clone()));
         }
         AgentEvent::Notice(note) => {
             if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
@@ -172,6 +182,10 @@ struct Rebuilder {
 impl Rebuilder {
     fn feed(&mut self, m: &Message) {
         match m.role.as_str() {
+            // 设计方向是应用写进对话的一条消息，面板里显示成卡片而不是用户的话
+            "user" if m.content.starts_with(crate::agent::direction::MARK) => self.items.push(
+                ChatItem::Direction(m.content[crate::agent::direction::MARK.len()..].trim().to_string()),
+            ),
             "user" => self.items.push(ChatItem::User(m.content.clone())),
             "assistant" => {
                 if !m.content.is_empty() {
@@ -287,6 +301,15 @@ impl Workspace {
                 compressing: false,
             },
         );
+        // 新的设计（空画板上的第一句话，或用户要求换一个方案）由应用指定设计方向；
+        // 在现有方案上的修改不指定
+        let direction = if crate::agent::direction::asks_for_new_design(&text)
+            || (self.chat_messages.is_empty() && self.doc.shapes.is_empty())
+        {
+            Some(crate::agent::direction::CreativeDirection::random())
+        } else {
+            None
+        };
         let rx = session::spawn_turn(
             self.cfg.clone(),
             TurnInput {
@@ -295,6 +318,7 @@ impl Workspace {
                 summary: self.chat_summary.clone(),
                 doc_path: self.file_path.clone(),
                 compact_after: None,
+                direction,
             },
             self.doc.clone(),
             cancel,
@@ -310,6 +334,18 @@ impl Workspace {
                     break;
                 }
             }
+            // 通道关闭却没有等到结束事件：Agent 线程意外退出了。按出错收尾，
+            // 不让界面一直停在"运行中"。
+            let _ = this.update_in(cx, |ws, window, cx| {
+                if ws.runs.get(&run_id).is_some_and(|r| r.busy) {
+                    ws.on_agent_event(
+                        run_id,
+                        AgentEvent::Error("对话意外中断，请重新发送".into()),
+                        window,
+                        cx,
+                    );
+                }
+            });
         })
         .detach();
         cx.notify();
@@ -616,6 +652,17 @@ impl Workspace {
                 .child(Icon::new(Lucide::CircleX).xsmall().flex_shrink_0())
                 // 文字占剩余宽度并换行，不超出面板
                 .child(div().min_w_0().flex_1().child(e.clone()))
+                .into_any_element(),
+            ChatItem::Direction(text) => div()
+                .px_3()
+                .py_2()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .text_xs()
+                .text_color(theme.foreground)
+                .child(text.clone())
                 .into_any_element(),
             ChatItem::Notice(note) => h_flex()
                 .items_start()
