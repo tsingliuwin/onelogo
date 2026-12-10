@@ -3,17 +3,15 @@
 //! 正文在 `docs/design-methodology.md`，这里直接引入：文档就是提示词，
 //! 用 Markdown 编辑一处即可，人和模型读的是同一份内容。
 
-use crate::agent::direction::CreativeDirection;
-
 /// 系统提示词正文（Markdown）。
 pub const SYSTEM_PROMPT: &str = include_str!("../../docs/design-methodology.md");
 
-/// 系统提示词：方法论文档，加上压缩摘要（模型得以继续先前的话题），
-/// 以及这一次的设计方向（由应用随机指定，见 `direction`）。
-pub fn system_prompt_with(summary: Option<&str>, direction: Option<&CreativeDirection>, has_art: bool) -> String {
+/// 系统提示词：方法论文档，加上本次设计的说明（新的设计要先提出设计方向，见 `direction`）
+/// 与压缩摘要（模型得以继续先前的话题）。
+pub fn system_prompt_with(summary: Option<&str>, briefing: Option<&str>) -> String {
     let mut s = SYSTEM_PROMPT.to_string();
-    if let Some(d) = direction {
-        s.push_str(&d.prompt_section(has_art));
+    if let Some(b) = briefing {
+        s.push_str(b);
     }
     if let Some(s0) = summary {
         s.push_str(&format!(

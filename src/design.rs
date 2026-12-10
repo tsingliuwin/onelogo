@@ -428,6 +428,93 @@ fn piece_faces(arr: &Arrangement) -> Vec<[Option<usize>; 2]> {
     out
 }
 
+/// 画面的结构：由已填色的面统计，供打磨时对照。
+struct Structure {
+    /// 连通的同色色块数（相邻且同色的面算一块）。
+    blobs: usize,
+    /// 最大的色块占全部墨迹的比例。
+    main_share: f64,
+    /// 其它色块里面积在主体的 3%–50% 之间的：次级元素。
+    secondary: usize,
+    /// 其它色块里面积不足主体 3% 的：点睛的小元素。
+    small: usize,
+    /// 镂空的总面积与最大色块面积之比。
+    hole_share: f64,
+    /// 已填色的面里，几何相似的一组至少有 3 个时，最大的一组有多少个。
+    repeats: usize,
+}
+
+fn structure(doc: &Document, sides: &[[Option<usize>; 2]], hole_area: f64) -> Structure {
+    let arr = &doc.arrangement;
+    let n = arr.faces.len();
+    // 并查集：同色相邻的面合并成一块
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for s in sides {
+        if let (Some(a), Some(b)) = (s[0], s[1])
+            && doc.fill_color_of_face(a).is_some()
+            && doc.fill_color_of_face(a) == doc.fill_color_of_face(b)
+        {
+            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+            if ra != rb {
+                parent[ra] = rb;
+            }
+        }
+    }
+    let mut area = vec![0.0; n];
+    let mut filled: Vec<usize> = Vec::new();
+    for (i, face) in arr.faces.iter().enumerate() {
+        if doc.fill_color_of_face(i).is_some() {
+            area[root(&mut parent, i)] += face.area;
+            filled.push(i);
+        }
+    }
+    let blobs: Vec<f64> = area.into_iter().filter(|a| *a > 0.0).collect();
+    let main = blobs.iter().copied().fold(0.0, f64::max);
+    let total: f64 = blobs.iter().sum();
+    let mut st = Structure {
+        blobs: blobs.len(),
+        main_share: if total > 0.0 { main / total } else { 0.0 },
+        secondary: 0,
+        small: 0,
+        hole_share: if main > 0.0 { hole_area / main } else { 0.0 },
+        repeats: 0,
+    };
+    for a in &blobs {
+        if *a < 0.03 * main {
+            st.small += 1;
+        } else if *a < main && *a <= 0.5 * main {
+            st.secondary += 1;
+        }
+    }
+    // 相似的已填色面：条纹、阵列、渐变节奏里的重复元素
+    if filled.len() >= 3 {
+        let profiles: Vec<crate::geometry::similar::Profile> =
+            filled.iter().map(|&i| crate::geometry::similar::Profile::of(&arr.faces[i], &arr.pieces)).collect();
+        let mut seen = vec![false; profiles.len()];
+        for i in 0..profiles.len() {
+            if seen[i] {
+                continue;
+            }
+            let mut group = 0;
+            for j in i..profiles.len() {
+                if !seen[j] && profiles[i].matches(&profiles[j]) {
+                    seen[j] = true;
+                    group += 1;
+                }
+            }
+            st.repeats = st.repeats.max(group);
+        }
+    }
+    st
+}
+
 /// 构建图形用到的直线方向（0–180°，相差不到 3° 的归为一类），升序。
 pub fn line_angles(doc: &Document) -> Vec<f64> {
     let mut dirs: Vec<f64> = Vec::new();
@@ -658,6 +745,7 @@ pub fn check(doc: &Document) -> Result<Value, String> {
 
     // 镂空：四周都被已填色区域围住的未填色面
     let mut smallest_hole: Option<f64> = None;
+    let mut hole_area = 0.0;
     for (i, face) in doc.arrangement.faces.iter().enumerate() {
         if doc.fill_color_of_face(i).is_some() {
             continue;
@@ -674,7 +762,18 @@ pub fn check(doc: &Document) -> Result<Value, String> {
         }
         if enclosed {
             smallest_hole = Some(smallest_hole.map_or(face.area, |m| m.min(face.area)));
+            hole_area += face.area;
         }
+    }
+
+    // 结构：色块、层次、镂空、重复
+    let st = structure(doc, &sides, hole_area);
+    if st.main_share >= 0.8 && st.hole_share < 0.02 {
+        issues.push(issue(
+            "info",
+            format!("主体是一整块单色（占画面的 {:.0}%），内部没有分割或镂空，显得单薄", st.main_share * 100.0),
+            "让主体自身有层次：用一条线或一段弧切过主体，切下的一块换色或留白；或在主体里镂空一个认得出来的细节",
+        ));
     }
 
     // 小尺寸压力测试
@@ -801,6 +900,14 @@ pub fn check(doc: &Document) -> Result<Value, String> {
                 .collect::<Vec<_>>(),
         },
         "detail": detail,
+        "structure": {
+            "blobs": st.blobs,
+            "main_share_pct": r1(st.main_share * 100.0),
+            "secondary": st.secondary,
+            "small": st.small,
+            "hole_pct": r1(st.hole_share * 100.0),
+            "repeats": st.repeats,
+        },
         "angles": angles.iter().map(|a| a.round() as u32).collect::<Vec<_>>(),
         "issues": issues,
         "preview_16": ascii(doc, 16, vp),

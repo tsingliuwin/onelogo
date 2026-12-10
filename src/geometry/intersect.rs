@@ -6,6 +6,12 @@
 use super::curve::Curve;
 use super::{Pt, Vc, SNAP};
 
+/// 两个交点靠得比这还近（相对于涉及的半径之和）时按相切处理，只算一个切点。
+/// 图形经过缩放、旋转之后坐标带着约 1e-13 的舍入误差，本来相切的两条曲线会"相交"出
+/// 两个相距 1e-5 上下的点：照单全收会多出肉眼看不见的碎片，还会让同一个造型在整体
+/// 变换前后的面数不一样（例如 fit_design 之后端头的半圆并进背景）。
+const TANGENT: f64 = 1e-6;
+
 pub fn intersect(a: &Curve, b: &Curve) -> Vec<(f64, f64)> {
     match (a, b) {
         (Curve::Line { .. }, Curve::Line { .. }) => line_line(a, b),
@@ -73,14 +79,20 @@ fn line_arc(l: &Curve, s: &Curve) -> Vec<(f64, f64)> {
     let qb = 2.0 * f.dot(d);
     let qc = f.dot(f) - r * r;
     let disc = qb * qb - 4.0 * qa * qc;
+    let tc = -qb / (2.0 * qa);
     let mut ts: Vec<f64> = Vec::new();
     if disc >= 0.0 {
-        let h = disc.sqrt();
-        ts.push((-qb - h) / (2.0 * qa));
-        ts.push((-qb + h) / (2.0 * qa));
+        // 两个交点沿直线相距 2h·len
+        let h = disc.sqrt() / (2.0 * qa);
+        if h * len <= TANGENT * 2.0 * r {
+            // 挨得极近：本来就是相切，只是坐标带着舍入误差，按一个切点处理
+            ts.push(tc);
+        } else {
+            ts.push(tc - h);
+            ts.push(tc + h);
+        }
     } else {
         // 判别式略小于零：最近点贴着圆周则视为相切
-        let tc = -qb / (2.0 * qa);
         if tc > 0.0 && tc < 1.0 {
             let pc = a + d * tc;
             if (pc.dist(c) - r).abs() <= SNAP {
@@ -138,7 +150,9 @@ fn arc_arc(a: &Curve, b: &Curve) -> Vec<(f64, f64)> {
     let mid = c1 + u * aa;
     let perp = u.perp();
     let mut out = Vec::new();
-    for sgn in [1.0, -1.0] {
+    // 两个交点挨得极近：本来就是相切，只是坐标带着舍入误差，按一个切点处理
+    let signs: &[f64] = if h <= TANGENT * (r1 + r2) { &[0.0] } else { &[1.0, -1.0] };
+    for sgn in signs {
         let p = mid + perp * (sgn * h);
         let th1 = (p - c1).angle();
         let th2 = (p - c2).angle();

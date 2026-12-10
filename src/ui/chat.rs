@@ -32,7 +32,7 @@ pub enum ChatItem {
     Error(String),
     /// 进度提示（限流重试等），灰字一行。
     Notice(String),
-    /// 这一次的设计方向（应用随机指定），一张卡片。
+    /// 这一次选定的设计方向（模型按需求提出、应用选定），一张卡片。
     Direction(String),
     /// 分隔线：其上的早期对话已被压缩为摘要（展示保留全部历史）。
     Compacted,
@@ -186,6 +186,8 @@ impl Rebuilder {
             "user" if m.content.starts_with(crate::agent::direction::MARK) => self.items.push(
                 ChatItem::Direction(m.content[crate::agent::direction::MARK.len()..].trim().to_string()),
             ),
+            // 应用写给模型的流程提醒，不是用户的话
+            "user" if m.content.starts_with(session::NUDGE) => {}
             "user" => self.items.push(ChatItem::User(m.content.clone())),
             "assistant" => {
                 if !m.content.is_empty() {
@@ -269,6 +271,9 @@ impl Workspace {
         // 草稿画布在用户发出第一句话时落盘成文件（用消息内容起名）
         self.persist_draft(&text, window, cx);
         self.chat.push(ChatItem::User(text.clone()));
+        // 用户的话立刻进入对话历史（回合结束时再换成完整的一份）。回合如果意外中断，
+        // 历史里至少还留着这句话，接着说"继续"时模型仍然知道用户要的是什么。
+        self.chat_messages.push(crate::agent::llm::Message::user(&text));
         self.chat.push(ChatItem::Assistant {
             text: String::new(),
             streaming: true,
@@ -301,15 +306,12 @@ impl Workspace {
                 compressing: false,
             },
         );
-        // 新的设计（空画板上的第一句话，或用户要求换一个方案）由应用指定设计方向；
-        // 在现有方案上的修改不指定
-        let direction = if crate::agent::direction::asks_for_new_design(&text)
-            || (self.chat_messages.is_empty() && self.doc.shapes.is_empty())
-        {
-            Some(crate::agent::direction::CreativeDirection::random())
-        } else {
-            None
-        };
+        // 新的设计（用户要求换一个方案，或空画布上的第一句设计请求）：由模型根据需求提出设计方向；
+        // 画一个指定的图形、或在现有方案上的修改不需要
+        let fresh_design = crate::agent::direction::asks_for_new_design(&text)
+            || (self.chat_messages.is_empty()
+                && self.doc.shapes.is_empty()
+                && crate::agent::direction::is_design_request(&text));
         let rx = session::spawn_turn(
             self.cfg.clone(),
             TurnInput {
@@ -318,7 +320,7 @@ impl Workspace {
                 summary: self.chat_summary.clone(),
                 doc_path: self.file_path.clone(),
                 compact_after: None,
-                direction,
+                fresh_design,
             },
             self.doc.clone(),
             cancel,
@@ -631,17 +633,20 @@ impl Workspace {
                     Some(false) => (Lucide::CircleX, theme.danger),
                     None => (Lucide::LoaderCircle, muted),
                 };
+                // 面板只有一栏宽：摘要比参数重要，排在参数前面；放不下时各自换到下一行，不在右侧被裁掉
                 h_flex()
+                    .flex_wrap()
                     .items_start()
                     .gap_1()
                     .text_xs()
                     .text_color(muted)
-                    .child(Icon::new(icon).xsmall().text_color(color))
+                    .child(Icon::new(icon).xsmall().text_color(color).flex_shrink_0())
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(name.clone()))
-                    .child(div().min_w_0().text_ellipsis().child(args.clone()))
                     .when(!summary.is_empty(), |d| {
-                        d.child(div().text_color(color).child(summary.clone()))
+                        d.child(div().min_w_0().text_color(color).child(summary.clone()))
                     })
+                    // 没有参数的调用不显示空的 {}
+                    .when(args != "{}", |d| d.child(div().min_w_0().text_ellipsis().child(args.clone())))
                     .into_any_element()
             }
             ChatItem::Error(e) => h_flex()

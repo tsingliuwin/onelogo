@@ -1,26 +1,37 @@
-//! 设计方向：每次新设计由应用随机指定构图、造型手法、分量和色彩倾向。
+//! 设计方向：一次新的设计开始时，由模型根据用户的需求提出几个设计方向，
+//! 应用从中选定一个。方向不是预设的清单，而是针对这个品牌临时构思的；
+//! 选定带有随机性，同样的需求每次才会得到不同的方案。
 //!
-//! 模型凭自己发挥时总是落到最惯常的居中对称徽标和深蓝配色上，同样的需求每次
-//! 得到几乎一样的结果。由应用指定方向，既让每次的方案不同，也把创作推向模型
-//! 不会主动选择的构图与手法。
+//! 提出方向走工具调用（`propose_design_directions`）：模型用 JSON 参数提交，
+//! 应用在这里校验、选定，并把结果写进对话。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::agent::llm::Message;
+use serde_json::Value;
+
 /// 设计方向在对话历史里的消息前缀。
 pub const MARK: &str = "【设计方向】";
 
-/// 一次设计的方向：四个维度各取一种，组合起来就是一个与众不同的起点。
+/// 一次至少提出几个设计方向。
+pub const MIN_DIRECTIONS: usize = 3;
+
+/// 一个设计方向。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreativeDirection {
-    /// 构图：主体怎样安排在画面里。
-    pub composition: &'static str,
-    /// 造型手法：靠什么动作让形变得独特。
-    pub action: &'static str,
-    /// 分量：厚重、适中还是轻盈。
-    pub weight: &'static str,
-    /// 色彩倾向：主色所在的色系。
-    pub palette: &'static str,
+    /// 一句话概念：用〈几何手法〉表达〈品牌含义〉，并点出它的巧思。
+    pub concept: String,
+    /// 构图：主体形与次级元素怎样安排在画面里。
+    pub composition: String,
+    /// 三个层次：主体形、次级元素、细节，各一句。
+    pub layers: String,
+    /// 造型手法。
+    pub action: String,
+    /// 分量：厚重、适中或轻盈。
+    pub weight: String,
+    /// 色彩倾向。
+    pub palette: String,
 }
 
 /// SplitMix64：足够均匀，又不必引入随机数依赖。
@@ -33,65 +44,103 @@ fn splitmix64(state: &mut u64) -> u64 {
 }
 
 impl CreativeDirection {
-    /// 随机取一个方向。
-    pub fn random() -> Self {
+    /// 读出模型提交的设计方向；数量或内容不合格时说明原因，模型可以修正后重试。
+    pub fn parse_all(args: &Value) -> Result<Vec<CreativeDirection>, String> {
+        let list = args
+            .get("directions")
+            .and_then(Value::as_array)
+            .ok_or("参数 `directions` 应当是设计方向组成的数组")?;
+        let mut out: Vec<CreativeDirection> = Vec::new();
+        for d in list {
+            let text = |k: &str| d.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let pick = |k: &str| text(k).map(str::to_string).ok_or_else(|| format!("设计方向的 `{k}` 不能为空"));
+            let weight = text("weight").unwrap_or_default();
+            let weight = if weight.contains('厚') || weight.contains('重') {
+                "厚重"
+            } else if weight.contains('轻') || weight.contains('细') {
+                "轻盈"
+            } else {
+                "适中"
+            };
+            let dir = CreativeDirection {
+                concept: pick("concept")?,
+                composition: pick("composition")?,
+                layers: pick("layers")?,
+                action: pick("action")?,
+                weight: weight.to_string(),
+                palette: pick("palette")?,
+            };
+            // 概念重复的方向只算一个
+            if !out.iter().any(|o| o.concept == dir.concept) {
+                out.push(dir);
+            }
+        }
+        if out.len() < MIN_DIRECTIONS {
+            return Err(format!(
+                "请提出 {MIN_DIRECTIONS} 个互不相同的设计方向（寓意和构图都要不同），现在只有 {} 个",
+                out.len()
+            ));
+        }
+        Ok(out)
+    }
+
+    /// 从工具结果里的 `selected` 对象读回。
+    pub fn from_value(v: &Value) -> Option<CreativeDirection> {
+        let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+        Some(CreativeDirection {
+            concept: text("concept")?,
+            composition: text("composition")?,
+            layers: text("layers")?,
+            action: text("action")?,
+            weight: text("weight")?,
+            palette: text("palette")?,
+        })
+    }
+
+    /// 从提出的方向中选定一个。
+    pub fn choose<'a>(list: &'a [CreativeDirection]) -> &'a CreativeDirection {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
-        Self::from_seed(nanos ^ splitmix64(&mut COUNT.fetch_add(1, Ordering::Relaxed)))
+        let mut state = nanos ^ splitmix64(&mut COUNT.fetch_add(1, Ordering::Relaxed));
+        let _ = splitmix64(&mut state);
+        &list[(splitmix64(&mut state) % list.len() as u64) as usize]
     }
 
-    pub fn from_seed(seed: u64) -> Self {
-        let mut state = seed;
-        let mut pick = |list: &[(&'static str, &'static str)]| list[(splitmix64(&mut state) % list.len() as u64) as usize].0;
-        CreativeDirection {
-            composition: pick(COMPOSITIONS),
-            action: pick(ACTIONS),
-            weight: pick(WEIGHTS),
-            palette: pick(PALETTES),
-        }
+    /// 写进系统提示词：之后的设计按选定的方向进行。
+    pub fn section(&self) -> String {
+        format!(
+            "\n\n# 选定的设计方向\n\n系统已经从你提出的方向中选定了一个，接下来的设计严格按它进行：三个层次都要画出来，巧思要读得出来；只有与用户明确写出的要求冲突时，才以用户的要求为准。\n\n- 概念：{}\n- 构图：{}\n- 层次：{}\n- 造型手法：{}\n- 分量：{}\n- 色彩倾向：{}\n",
+            self.concept, self.composition, self.layers, self.action, self.weight, self.palette
+        )
     }
 
-    fn detail(list: &[(&'static str, &'static str)], name: &str) -> &'static str {
-        list.iter().find(|(n, _)| *n == name).map(|(_, d)| *d).unwrap_or_default()
-    }
-
-    /// 写进系统提示词的说明。`has_art` 为真表示画板上已有内容，这次是重新设计。
-    pub fn prompt_section(&self, has_art: bool) -> String {
-        let mut s = format!(
-            "\n\n# 本次设计方向\n\n为了不落俗套，也为了让同样的需求每次得到不同的方案，这一次的设计方向由应用指定。请把它当作需求的组成部分严格遵循，先用一两句话想清楚怎样用几何图形实现它，再动手；只有与用户明确写出的要求冲突时，才以用户的要求为准。\n\n- 构图：{}。{}\n- 造型手法：{}。{}\n- 分量：{}。{}\n- 色彩倾向：{}。{}\n",
-            self.composition,
-            Self::detail(COMPOSITIONS, self.composition),
-            self.action,
-            Self::detail(ACTIONS, self.action),
-            self.weight,
-            Self::detail(WEIGHTS, self.weight),
-            self.palette,
-            Self::detail(PALETTES, self.palette),
-        );
-        if has_art {
-            s.push_str("\n画板上已经有内容：这是一次重新设计。除非用户只是要在现有方案上做局部修改，否则先调用 clear 清空，再按新的方向作画。\n");
-        }
-        s
-    }
-
-    /// 聊天面板里显示的一行。
+    /// 聊天面板里显示的卡片：第一行是概念，后面每项一行。
     pub fn label(&self) -> String {
         format!(
-            "本次设计方向：构图 {} · 造型手法 {} · 分量 {} · 色彩 {}",
-            self.composition, self.action, self.weight, self.palette
+            "设计方向：{}\n构图：{}\n层次：{}\n手法：{} · 分量：{} · 色彩：{}",
+            self.concept, self.composition, self.layers, self.action, self.weight, self.palette
         )
     }
 
-    /// 写进对话历史的一条消息，之后各轮都能看到这次的方向。
+    /// 写进对话历史的一条消息（卡片显示的就是这段文字），之后各轮都能看到这次的方向。
     pub fn message(&self) -> String {
-        format!(
-            "{MARK}{}（由应用为这次设计指定，视为需求的一部分，后续的修改沿用这一方向）",
-            self.label()
-        )
+        format!("{MARK}{}", self.label())
     }
+}
+
+/// 这段对话里已经用过的设计方向（概念那一句话），重新设计时不要再提相似的。
+pub fn used(history: &[Message]) -> Vec<String> {
+    history
+        .iter()
+        .filter(|m| m.role == "user")
+        .filter_map(|m| m.content.strip_prefix(MARK))
+        .filter_map(|rest| rest.strip_prefix("设计方向："))
+        // 概念之后是换行或左括号
+        .map(|rest| rest.split(['（', '\n']).next().unwrap_or(rest).trim().to_string())
+        .collect()
 }
 
 /// 用户这句话是不是在要一个不同的方案（而不是修改现有方案）。
@@ -104,110 +153,111 @@ pub fn asks_for_new_design(text: &str) -> bool {
     KEYS.iter().any(|k| text.contains(k))
 }
 
-/// 构图：名称与做法。
-const COMPOSITIONS: &[(&str, &str)] = &[
-    ("偏置配重", "主体形放在画面一侧，另一个小一些的元素放在对侧形成配重，整体仍然居中"),
-    ("大切形", "一个很大的圆或弧占据主体，它的一部分越出关键线被裁掉，形成饱满的弧形切面"),
-    ("横向分层", "几条水平的弧线或横条上下叠放，宽窄不一，合成一个整体"),
-    ("旋转阵列", "同一个元素绕一个中心旋转重复 4 到 8 份，份与份之间留出均匀的间隙"),
-    ("网格取形", "先铺方格或菱形网格，再选取其中的格子填色，拼出图形，带像素感"),
-    ("两形交叠", "两个或三个大形部分重叠，重叠的部分换一种颜色或留空"),
-    ("嵌套层次", "大形套着小形，层层递进，相邻两层之间留出均匀的间隙"),
-    ("首字母构成", "用弧线、竖条、斜线拼出名称的首字母，再把一个与品牌相关的形藏进字母的空隙里"),
-    ("实形负空间", "一个饱满的实心大形，内部镂空出一个能认出来的小形，虚实相互依存"),
-    ("斜向动势", "以 30°、45° 或 60° 的斜线作为骨架，元素沿这个方向排列，形成前进感"),
-    ("弧线交织", "几条粗弧线互相穿插缠绕，像缎带一样，交叠处交替换色"),
-    ("断开节奏", "一个连续的形（圆环、波浪、条纹）被切成几段，段与段之间的间隙由宽到窄或由窄到宽"),
-    ("放射发散", "线或形从一个点向四周发散，内密外疏或内疏外密"),
-    ("上下呼应", "上半部与下半部用同一个元素的两种状态呼应：实与虚、正与倒、粗与细"),
-];
+/// 用户这句话是不是在请模型做设计（而不是画一个指定的图形、或修改现有方案）。
+/// 空画布上的第一句话只有在是设计请求时，才需要先提出设计方向。
+pub fn is_design_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["设计", "logo", "标志", "标识", "商标", "品牌", "徽标", "会徽", "队徽", "校徽", "图标", "icon"]
+        .iter()
+        .any(|k| lower.contains(k))
+}
 
-/// 造型手法：名称与做法。
-const ACTIONS: &[(&str, &str)] = &[
-    ("切割", "用一条或几条直线切开一个基本形，去掉其中一块，或把切下来的块平移一段距离"),
-    ("错位", "把一个形切成两到三块，相邻的块沿切口方向错开，错开的距离等于一个模数"),
-    ("负空间", "在实形里留出一个能被认出来的镂空形：缺口本身就是一个符号"),
-    ("共用形", "两个形共用中间的同一块区域，这一块同时属于两边"),
-    ("条纹分割", "用等宽的平行条纹切开一个实形，条纹交替留空；条纹可以斜向，也可以是同心弧"),
-    ("渐变节奏", "一组重复元素的大小或间距按规律递进，形成由大到小、由疏到密的节奏"),
-    ("断开留白", "在圆环、弧线或轮廓的一到三处留出缺口，让形有开口"),
-    ("交叠换色", "两个形交叠的部分单独填第三种颜色或留空，让交叠本身成为图案"),
-    ("尖圆对比", "同一个形里既有锐利的尖角，又有饱满的圆弧，两种质感互相衬托"),
-    ("旋转重复", "把一个简单的元素旋转复制，每一份比上一份小一些，形成螺旋般的动势"),
-    ("弧线延伸", "一段粗弧线从主体延伸出去，像一道轨迹，带出运动的方向"),
-    ("环抱", "一个开口的弧线或半环把另一个小形拥在怀里，形成守护、承载的含义"),
-];
-
-/// 分量：名称与做法。
-const WEIGHTS: &[(&str, &str)] = &[
-    ("厚重", "以大面积的实心块面为主，线条与环的粗细不小于主体尺寸的六分之一，远看有力"),
-    ("适中", "块面与线条并用，笔画粗细约为主体的八分之一到六分之一"),
-    ("轻盈", "以线条、细环和弧线为主，笔画纤细，约为主体的十分之一，留白多，显得精致"),
-];
-
-/// 色彩倾向：名称与做法。用户指定了颜色时以用户为准。
-const PALETTES: &[(&str, &str)] = &[
-    ("墨蓝", "深海军蓝或墨蓝为主，点缀一个明亮的暖色"),
-    ("墨绿", "墨绿、森林绿或深青绿为主"),
-    ("赭陶", "赭石、陶土色、暖棕这一类的暖色为主"),
-    ("酒红", "酒红或深红为主"),
-    ("深紫", "深紫或绛紫为主"),
-    ("炭黑加强调色", "以炭黑为主，配一个高饱和的强调色：亮黄、橙红或青色"),
-    ("青蓝", "青色、蓝绿或湖水绿为主"),
-    ("朱橙", "朱红、橙红或橘色为主"),
-    ("蓝灰", "石板蓝或青灰这一类低饱和的冷色为主"),
-    ("靛青", "靛蓝或深青为主"),
-    ("单色", "只用一种颜色，靠形状本身立住"),
-    ("同色深浅", "一个深色配同一色相的浅色，靠深浅区分层次"),
-];
+/// 写进系统提示词的说明：这是一次新的设计，先提出设计方向再作画。
+/// `has_art` 为真表示画板上已有内容；`used` 是这段对话里已经用过的方向。
+pub fn briefing(used: &[String], has_art: bool) -> String {
+    let mut s = String::from(
+        "\n\n# 本次是新的设计\n\n这是一次新的设计。设计方向要由你根据用户的需求来确定，而不是随手画一个惯常的构图：\n\n1. 先调用 propose_design_directions。从这家品牌本身出发——它是什么、想让人产生什么感受、名称或首字母里有什么可用——提出 3 个互不相同的设计方向。每个方向都要具体到这个品牌，换成别的品牌就不成立，并且说得出它的巧思（一形两读、负空间藏形、共用边、出人意料的比例）和三个层次（主体形、次级元素、细节）。只有一个主体形加一个配角的构思是草图，不要提。几个方向在寓意和构图上都要明显不同；避开靶心式同心圆、圆或六边形里放三角形或字母、三个交叠的圆、圆环开缺口、绕中心排列的花瓣或圆点这些用滥的构图。用户在需求里明确提出的构图、颜色、风格，每个方向都要遵守。\n2. 系统会从你提出的方向中选定一个并返回。之后严格按选定的方向设计：构图、三个层次、造型手法、分量、色彩倾向都要落实；只有与用户明确写出的要求冲突时，才以用户的要求为准。\n",
+    );
+    if !used.is_empty() {
+        s.push_str("\n这段对话里已经用过的设计方向，不要再提与之相似的方向：\n");
+        for u in used {
+            s.push_str(&format!("- {u}\n"));
+        }
+    }
+    if has_art {
+        s.push_str("\n画板上已经有内容：除非用户只是要在现有方案上做局部修改，否则选定方向后先调用 clear 清空，再按新的方向作画。\n");
+    }
+    s
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_name_has_a_description() {
-        for (n, d) in COMPOSITIONS.iter().chain(ACTIONS).chain(WEIGHTS).chain(PALETTES) {
-            assert!(!d.is_empty(), "{n}");
-        }
-        // 四个维度的名称互不重复，查找做法时不会歧义
-        for (n, _) in COMPOSITIONS {
-            assert_eq!(COMPOSITIONS.iter().filter(|(m, _)| m == n).count(), 1);
-        }
-        for (n, _) in ACTIONS {
-            assert_eq!(ACTIONS.iter().filter(|(m, _)| m == n).count(), 1);
-        }
+    fn args(n: usize) -> Value {
+        let dirs: Vec<Value> = (0..n)
+            .map(|i| {
+                serde_json::json!({
+                    "concept": format!("概念 {i}"),
+                    "composition": "构图",
+                    "layers": "主体 / 次级 / 细节",
+                    "action": "切割",
+                    "weight": if i % 2 == 0 { "厚重" } else { "轻盈" },
+                    "palette": "墨绿"
+                })
+            })
+            .collect();
+        serde_json::json!({ "directions": dirs })
     }
 
     #[test]
-    fn seeds_reach_every_combination_axis() {
-        let first = CreativeDirection::from_seed(1);
-        let mut compositions = std::collections::HashSet::new();
-        let mut palettes = std::collections::HashSet::new();
-        for seed in 0..400 {
-            let d = CreativeDirection::from_seed(seed);
-            assert!(COMPOSITIONS.iter().any(|(n, _)| *n == d.composition));
-            assert!(ACTIONS.iter().any(|(n, _)| *n == d.action));
-            assert!(WEIGHTS.iter().any(|(n, _)| *n == d.weight));
-            assert!(PALETTES.iter().any(|(n, _)| *n == d.palette));
-            compositions.insert(d.composition);
-            palettes.insert(d.palette);
-        }
-        assert_eq!(compositions.len(), COMPOSITIONS.len(), "每个构图都会被取到");
-        assert_eq!(palettes.len(), PALETTES.len(), "每种色彩倾向都会被取到");
-        assert!(CreativeDirection::from_seed(2) != first);
-        assert!(CreativeDirection::random().prompt_section(false).contains("本次设计方向"));
+    fn directions_are_parsed_and_validated() {
+        let list = CreativeDirection::parse_all(&args(3)).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].weight, "厚重");
+        assert_eq!(list[1].weight, "轻盈");
+        assert!(CreativeDirection::parse_all(&args(2)).unwrap_err().contains("3 个"));
+        // 概念重复的只算一个
+        let mut dup = args(3);
+        dup["directions"][2]["concept"] = serde_json::json!("概念 0");
+        assert!(CreativeDirection::parse_all(&dup).is_err());
+        // 缺字段时指明是哪个字段
+        let mut bad = args(3);
+        bad["directions"][1]["palette"] = serde_json::json!(" ");
+        assert!(CreativeDirection::parse_all(&bad).unwrap_err().contains("palette"));
+        assert!(CreativeDirection::parse_all(&serde_json::json!({})).is_err());
     }
 
     #[test]
-    fn redesign_requests_are_recognized() {
+    fn one_direction_is_chosen_at_random() {
+        let list = CreativeDirection::parse_all(&args(4)).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            seen.insert(CreativeDirection::choose(&list).concept.clone());
+        }
+        assert_eq!(seen.len(), 4, "每个方向都会被选到");
+        let d = CreativeDirection::choose(&list);
+        assert!(d.label().starts_with(&format!("设计方向：{}\n构图：", d.concept)));
+        assert!(d.label().contains("\n层次：主体 / 次级 / 细节\n"));
+        // 写进对话的消息就是卡片上的文字
+        assert_eq!(d.message(), format!("{MARK}{}", d.label()));
+        assert!(d.section().contains("选定的设计方向") && d.section().contains("- 层次：主体 / 次级 / 细节"));
+    }
+
+    #[test]
+    fn redesign_requests_and_used_directions_are_recognized() {
         assert!(asks_for_new_design("换个方向再来一个"));
         assert!(asks_for_new_design("不喜欢，重新设计"));
         assert!(!asks_for_new_design("把颜色改成红色"));
-        assert!(!asks_for_new_design("为一家咖啡馆设计 logo"));
-        let d = CreativeDirection::from_seed(7);
-        assert!(d.message().starts_with(MARK));
-        assert!(d.prompt_section(true).contains("先调用 clear"));
-        assert!(!d.prompt_section(false).contains("clear"));
+        let history = vec![
+            Message::user("为咖啡馆设计 logo"),
+            Message::user(&format!("{MARK}设计方向：一杯唤醒的晨光\n构图：…")),
+            Message::user(&format!("{MARK}设计方向：香气的涟漪（构图：…）。")),
+            Message::user("换一个方向"),
+        ];
+        assert_eq!(used(&history), vec!["一杯唤醒的晨光", "香气的涟漪"]);
+        let b = briefing(&used(&history), true);
+        assert!(b.contains("propose_design_directions") && b.contains("一杯唤醒的晨光") && b.contains("先调用 clear"));
+        assert!(b.contains("巧思") && b.contains("三个层次"));
+        assert!(!briefing(&[], false).contains("clear"));
+    }
+
+    #[test]
+    fn only_design_requests_need_a_direction() {
+        assert!(is_design_request("帮我给一家咖啡馆设计 logo"));
+        assert!(is_design_request("做一个少儿编程的品牌标志"));
+        assert!(is_design_request("Design a LOGO for a bakery"));
+        assert!(!is_design_request("画一个红色的圆"));
+        assert!(!is_design_request("在左上角加一条竖线"));
     }
 }

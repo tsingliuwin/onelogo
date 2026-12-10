@@ -5,10 +5,11 @@
 use crate::agent::config::LlmConfig;
 use crate::agent::llm::{AssistantTurn, LlmEvent, Message, ToolCall};
 use crate::agent::session_store;
+use crate::agent::direction::{self, CreativeDirection};
 use crate::agent::{prompt, tools};
 use crate::model::Document;
 use futures::channel::mpsc::UnboundedSender;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -36,7 +37,7 @@ pub enum AgentEvent {
     DocChanged(Document),
     /// 进度提示（如限流重试），聊天面板显示为一行灰字。
     Notice(String),
-    /// 这一次的设计方向（应用随机指定），聊天面板显示为一张卡片。
+    /// 这一次选定的设计方向（模型提出、应用选定），聊天面板显示为一张卡片。
     Direction(String),
     /// 上下文压缩进行中（回合开始时触发，压缩完由 [`Self::Compacted`] 收尾）。
     Compacting,
@@ -64,9 +65,35 @@ pub struct TurnInput {
     pub doc_path: Option<std::path::PathBuf>,
     /// 活跃历史超过多少条触发压缩；None 用 [`COMPACT_AFTER`]（测试可注入小值）。
     pub compact_after: Option<usize>,
-    /// 这一次的设计方向；新设计或用户要求换方案时由应用指定，随后的修改不传。
-    pub direction: Option<crate::agent::direction::CreativeDirection>,
+    /// 这是一次新的设计（空画布上的第一句话，或用户要求换一个方案）：
+    /// 模型要先提出设计方向，系统选定后才开始作画。随后的修改不设。
+    pub fresh_design: bool,
 }
+
+/// 回合进行中的状态：选定的设计方向，以及要写进对话的说明。
+#[derive(Default)]
+struct TurnState {
+    direction: Option<CreativeDirection>,
+    /// 选定方向的那次工具调用的 id 与要写进对话的消息。
+    note: Option<(String, String)>,
+    /// 初稿（第一次通过检查时的画面）之后做了几处造型修改。
+    polish: Option<Polish>,
+    /// 这一回合里是否改过画面（没动笔就结束，多半是在回答或提问，不提醒）。
+    drew: bool,
+}
+
+/// 初稿之后至少要做几处造型修改（只改颜色、只调整整体位置不算）才能交付。
+pub const POLISH_CHANGES: u32 = 2;
+
+#[derive(Default)]
+struct Polish {
+    changes: u32,
+}
+
+/// 流程提示消息的前缀：应用写给模型、让它把流程走完的提醒，聊天面板不显示。
+pub const NUDGE: &str = "【流程提示】";
+
+const POLISH_FIRST: &str = "初稿通过了检查，但还不能交付：第一稿很少是最好的方案。按方法论的「打磨」一步，对照概念和预览找出至少 3 处可以更好的地方（主体形是否还是完整的基本形、三个层次是否齐全、比例与留白、巧思是否读得出来），再做至少 2 处造型上的修改，然后重新检查。只改颜色不算造型修改。";
 
 /// 发请求的函数：真实实现为 `llm::request_blocking`，测试可注入假实现。
 pub type RequestFn<'a> =
@@ -94,6 +121,9 @@ pub fn summarize(payload: &Value) -> String {
             if let Some(err) = o.get("error").and_then(Value::as_str) {
                 return format!("错误：{err}");
             }
+            if let (Some(count), Some(sel)) = (o.get("count").and_then(Value::as_u64), o.get("selected")) {
+                return format!("提出 {count} 个设计方向，选定「{}」", sel["concept"].as_str().unwrap_or(""));
+            }
             if let Some(keyline) = o.get("keyline").and_then(Value::as_str) {
                 let label = match keyline {
                     "square" => "方形",
@@ -102,6 +132,21 @@ pub fn summarize(payload: &Value) -> String {
                     _ => "横长方形",
                 };
                 return format!("主体已对齐{label}关键线");
+            }
+            // 设计检查：没有需要修改的项时，显示打磨的进度
+            let warns = o
+                .get("issues")
+                .and_then(Value::as_array)
+                .map(|v| v.iter().filter(|i| i["level"] == "warn").count())
+                .unwrap_or(0);
+            if warns == 0
+                && let Some(p) = o.get("polish")
+            {
+                return match (p["required"] == Value::Bool(false), p["changes"].as_u64()) {
+                    (true, _) => "打磨完成，可以交付".to_string(),
+                    (false, Some(0)) | (false, None) => "初稿通过检查，还需要打磨".to_string(),
+                    (false, Some(n)) => format!("打磨中：已修改 {n}/{POLISH_CHANGES} 处"),
+                };
             }
             if let Some(issues) = o.get("issues").and_then(Value::as_array) {
                 let warnings = issues.iter().filter(|i| i["level"] == "warn").count();
@@ -168,35 +213,40 @@ pub fn run_turn(
     if history.len() > threshold {
         compact(cfg, &mut history, &mut summary, input.doc_path.as_deref(), &send, request);
     }
-    let mut messages = vec![Message::system(&prompt::system_prompt_with(
-        summary.as_deref(),
-        input.direction.as_ref(),
-        // 画板上已有内容时，带着设计方向的这一回合是一次重新设计
-        !doc.shapes.is_empty() || doc.filled_face_count() > 0,
-    ))];
+    // 新的设计：画板上已有内容时这是一次重新设计；这段对话里用过的方向不要再提
+    let has_art = !doc.shapes.is_empty() || doc.filled_face_count() > 0;
+    let briefing = input.fresh_design.then(|| direction::briefing(&direction::used(&history), has_art));
+    let base_system = prompt::system_prompt_with(summary.as_deref(), briefing.as_deref());
+    let mut messages = vec![Message::system(&base_system)];
     messages.extend(history);
-    // 本回合新增的消息（用户消息 + 助手/工具往返）从这里开始，结束时追加进会话文件
+    // 本回合新增的消息（用户消息 + 助手/工具往返）从这里开始，追加进会话文件
     let persist_from = messages.len();
     messages.push(Message::user(&input.user_message));
-    // 设计方向同时写进对话：之后各轮都能看到这次的方向，重新打开项目时也会显示
-    if let Some(d) = &input.direction {
-        messages.push(Message::user(&d.message()));
-        send(AgentEvent::Direction(d.label()));
-    }
     // 落盘本回合新增消息；失败只提醒，不影响对话
-    let persist = |messages: &[Message]| {
+    let persist = |messages: &[Message], from: usize| {
         if let Some(path) = input.doc_path.as_deref() {
-            if let Err(e) = session_store::append(path, &messages[persist_from..]) {
+            if let Err(e) = session_store::append(path, &messages[from..]) {
                 send(AgentEvent::Notice(format!("会话保存失败：{e}")));
             }
         }
     };
+    // 用户的话先落盘：回合中途意外中断时，会话里至少还留着这句话，
+    // 接着说"继续"时模型仍然知道用户要的是什么
+    persist(&messages, persist_from);
     let schemas = tools::schemas();
     let mut doc = doc;
     // 本回合已执行的工具次数：随每个工具结果返回给模型，让它知道何时该收手
     let calls = std::cell::Cell::new(0usize);
+    let state = std::cell::RefCell::new(TurnState::default());
+    let fresh = input.fresh_design;
+    // 流程提示各至多一次：没做检查就想结束、打磨没做完就想结束
+    let mut nudges = (false, false);
 
     for _ in 0..cfg.max_tool_rounds {
+        // 设计方向选定后并入系统提示词：之后各轮都按选定的方向进行
+        if let Some(d) = state.borrow().direction.clone() {
+            messages[0] = Message::system(&format!("{base_system}{}", d.section()));
+        }
         // 真流式 + 工具即到即执行：文字逐段发给 UI；工具参数一流完整（ToolReady）
         // 就立即执行并发出 DocChanged——画布随模型生成逐步更新，不等整条流结束。
         // doc 与已执行工具的结果消息放进 RefCell 供 sink 共享，流结束后取回。
@@ -216,7 +266,7 @@ pub fn run_turn(
                     // 流中被取消：跳过执行，流结束后统一收尾
                     if !cancel.load(Ordering::Relaxed) {
                         let e = &mut *exec.borrow_mut();
-                        let payload = execute_tool(&mut e.doc, &call, &send, &calls);
+                        let payload = execute_tool(&mut e.doc, &call, &send, &calls, &state, fresh);
                         e.tool_msgs.push(Message::tool(&call.id, payload.to_string()));
                     }
                 }
@@ -224,7 +274,7 @@ pub fn run_turn(
             };
             if let Err(e) = request(cfg, &messages, &schemas, &mut sink) {
                 // 请求失败也要把已进行的对话落盘（至少保留用户消息与已完成的工具往返）
-                persist(&messages);
+                persist(&messages, persist_from + 1);
                 send(AgentEvent::Error(e));
                 return;
             }
@@ -239,7 +289,7 @@ pub fn run_turn(
                 }
                 LlmEvent::Done(t) => turn = t,
                 LlmEvent::Error(e) => {
-                    persist(&messages);
+                    persist(&messages, persist_from + 1);
                     send(AgentEvent::Error(e));
                     return;
                 }
@@ -249,7 +299,13 @@ pub fn run_turn(
         }
         messages.push(turn.to_message());
         if turn.tool_calls.is_empty() {
-            persist(&messages);
+            // 新的设计：没做完整的设计检查、或者打磨还没做完，就想结束——提醒它继续
+            if let Some(note) = polish_nudge(&state, &doc, fresh, &mut nudges) {
+                send(AgentEvent::Notice("初稿还需要打磨，继续推敲".into()));
+                messages.push(Message::user(&note));
+                continue;
+            }
+            persist(&messages, persist_from + 1);
             send(AgentEvent::Done {
                 messages,
                 cancelled: false,
@@ -264,7 +320,7 @@ pub fn run_turn(
         // 未在流中执行的工具（直接给 Done 的测试脚本、流中被取消）：照旧执行
         for (i, call) in turn.tool_calls.into_iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
-                persist(&messages);
+                persist(&messages, persist_from + 1);
                 send(AgentEvent::Done {
                     messages,
                     cancelled: true,
@@ -275,11 +331,20 @@ pub fn run_turn(
             if i < executed {
                 continue;
             }
-            let payload = execute_tool(&mut doc, &call, &send, &calls);
+            let payload = execute_tool(&mut doc, &call, &send, &calls, &state, fresh);
             messages.push(Message::tool(&call.id, payload.to_string()));
         }
+        // 选定设计方向的那次调用之后，把方向写进对话：之后各轮都能看到，重新打开时也会显示
+        if let Some((id, note)) = state.borrow_mut().note.take() {
+            let at = messages
+                .iter()
+                .position(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some(id.as_str()));
+            if let Some(at) = at {
+                messages.insert(at + 1, Message::user(&note));
+            }
+        }
     }
-    persist(&messages);
+    persist(&messages, persist_from + 1);
     send(AgentEvent::Error(format!(
         "已达到单轮最大工具调用次数（{}），请继续描述下一步。",
         cfg.max_tool_rounds
@@ -293,15 +358,36 @@ struct EagerExec {
 }
 
 /// 执行一次工具调用并发出对应事件（ToolStart/DocChanged/ToolEnd）；返回给模型的结果。
-fn execute_tool(doc: &mut Document, call: &ToolCall, send: &dyn Fn(AgentEvent), calls: &std::cell::Cell<usize>) -> Value {
+fn execute_tool(
+    doc: &mut Document,
+    call: &ToolCall,
+    send: &dyn Fn(AgentEvent),
+    calls: &std::cell::Cell<usize>,
+    state: &std::cell::RefCell<TurnState>,
+    fresh: bool,
+) -> Value {
     let args = call.args().unwrap_or(serde_json::json!({}));
     send(AgentEvent::ToolStart {
         name: call.function.name.clone(),
         args: args.clone(),
     });
+    // 新的设计：先提出并选定设计方向，再开始作画（查询与预览不受限制）
+    if fresh && state.borrow().direction.is_none()
+        && !matches!(
+            call.function.name.as_str(),
+            "propose_design_directions" | "list_shapes" | "list_regions" | "preview" | "check_design"
+        )
+    {
+        let payload = serde_json::json!({
+            "error": "这是一次新的设计：请先调用 propose_design_directions 提出 3 个设计方向，系统选定后再开始作画。"
+        });
+        send(AgentEvent::ToolEnd { ok: false, summary: summarize(&payload) });
+        return payload;
+    }
     let before = doc.clone();
-    let (ok, payload) = match tools::execute(doc, call) {
-        Ok(v) => {
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::execute(doc, call)));
+    let (ok, mut payload) = match run {
+        Ok(Ok(v)) => {
             let n = calls.get() + 1;
             calls.set(n);
             // 成功的结果带上本回合的调用次数（方法论的"适可而止"以此为准）
@@ -311,17 +397,128 @@ fn execute_tool(doc: &mut Document, call: &ToolCall, send: &dyn Fn(AgentEvent), 
             }
             (true, v)
         }
-        Err(e) => (false, serde_json::json!({ "error": e })),
+        Ok(Err(e)) => (false, serde_json::json!({ "error": e })),
+        // 工具内部出了程序缺陷：把文档恢复成调用前的样子，当作一次失败的调用，
+        // 不让整个回合中断（中断后这一回合的对话也就丢了）
+        Err(_) => {
+            *doc = before.clone();
+            (false, serde_json::json!({ "error": "这次调用执行时程序出错，没有生效；请换一种做法" }))
+        }
     };
     // 只读工具（list_*/preview）不产生文档变更事件
     if ok && *doc != before {
         send(AgentEvent::DocChanged(doc.clone()));
     }
+    // 新的设计：初稿通过检查之后，造型上的修改要累计到 POLISH_CHANGES 处
+    if fresh && ok {
+        let mut st = state.borrow_mut();
+        let changed = *doc != before;
+        if changed {
+            st.drew = true;
+        }
+        let alignment = matches!(call.function.name.as_str(), "fit_design" | "move_design");
+        if !alignment && drawing_changed(&before, doc) && let Some(p) = st.polish.as_mut() {
+            p.changes += 1;
+        }
+        if call.function.name == "check_design" {
+            polish_gate(&mut st, &mut payload);
+        }
+    }
     send(AgentEvent::ToolEnd {
         ok,
         summary: summarize(&payload),
     });
+    // 设计方向选定：对话面板里显示成卡片（排在这次工具调用之后）
+    if ok {
+        if let Some(d) = payload.get("selected").and_then(CreativeDirection::from_value) {
+            let mut st = state.borrow_mut();
+            st.direction = Some(d.clone());
+            st.note = Some((call.id.clone(), d.message()));
+            send(AgentEvent::Direction(d.label()));
+        }
+    }
     payload
+}
+
+/// 造型是否有改动：构建图形变了，或者有区域被填上、被取消填色（只换颜色不算）。
+fn drawing_changed(before: &Document, doc: &Document) -> bool {
+    if before.shapes != doc.shapes {
+        return true;
+    }
+    let filled = |d: &Document| {
+        (0..d.arrangement.faces.len()).map(|i| d.fill_color_of_face(i).is_some()).collect::<Vec<_>>()
+    };
+    filled(before) != filled(doc)
+}
+
+/// 设计检查之后给出打磨的进度，写进检查结果：第一次通过时说明还要打磨，
+/// 造型修改累计够了才变成可以交付。还有需要修改的项时不提打磨。
+fn polish_gate(state: &mut TurnState, payload: &mut Value) {
+    let clean = payload
+        .get("issues")
+        .and_then(Value::as_array)
+        .is_none_or(|v| v.iter().all(|i| i["level"] != "warn"));
+    let Some(o) = payload.as_object_mut() else {
+        return;
+    };
+    let polish = match (&mut state.polish, clean) {
+        (None, false) => return,
+        (slot @ None, true) => {
+            *slot = Some(Polish::default());
+            json!({ "required": true, "changes": 0, "note": POLISH_FIRST })
+        }
+        (Some(p), true) if p.changes >= POLISH_CHANGES => json!({
+            "required": false,
+            "changes": p.changes,
+            "note": "打磨完成，可以交付。交付时说明初稿之后改了哪些地方、为什么。",
+        }),
+        (Some(p), false) => json!({
+            "required": true,
+            "changes": p.changes,
+            "note": "打磨之后出现了需要修改的问题：先按 issues 修正，再检查一次。",
+        }),
+        (Some(p), true) => json!({
+            "required": true,
+            "changes": p.changes,
+            "note": format!(
+                "自初稿以来做了 {} 处造型修改，还差 {} 处：只改颜色、只调整整体位置不算。对照概念和 structure 再推敲，然后重新检查。",
+                p.changes,
+                POLISH_CHANGES - p.changes
+            ),
+        }),
+    };
+    o.insert("polish".into(), polish);
+}
+
+/// 模型想结束回合时，新的设计还没走完流程：返回一条写给模型的提醒（每种至多一次）。
+fn polish_nudge(
+    state: &std::cell::RefCell<TurnState>,
+    doc: &Document,
+    fresh: bool,
+    nudges: &mut (bool, bool),
+) -> Option<String> {
+    let st = state.borrow();
+    if !fresh || !st.drew || doc.filled_face_count() == 0 {
+        return None;
+    }
+    if st.polish.is_none() {
+        if nudges.0 {
+            return None;
+        }
+        nudges.0 = true;
+        return Some(format!(
+            "{NUDGE}交付之前先调用 check_design 做一次完整的设计检查；通过之后按方法论的「打磨」一步推敲，再交付。"
+        ));
+    }
+    let changes = st.polish.as_ref().map_or(0, |p| p.changes);
+    if changes >= POLISH_CHANGES || nudges.1 {
+        return None;
+    }
+    nudges.1 = true;
+    Some(format!(
+        "{NUDGE}还不能交付：初稿之后只做了 {changes} 处造型修改。请按「打磨」一步对照概念和预览找出可以更好的地方，至少再做 {} 处造型上的修改（只改颜色、只调整整体位置不算），然后调用 check_design。",
+        POLISH_CHANGES - changes
+    ))
 }
 
 /// 压缩：把旧消息请求模型总结为一条摘要（并入旧摘要），保留近期消息。

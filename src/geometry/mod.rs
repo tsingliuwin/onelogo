@@ -17,7 +17,8 @@ use std::ops::{Add, Mul, Neg, Sub};
 
 /// 距离容差（文档单位；画板约 1000 单位，远小于任何可见细节）。
 pub const SNAP: f64 = 1e-7;
-/// 方向角并列判定容差（弧度）。
+/// 方向角并列判定容差（弧度）。相切处两个交点已由求交合并成一个切点，两条出边的方向
+/// 在数值上完全相同，这里只需要很小的容差。
 pub const ANG_EPS: f64 = 1e-9;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

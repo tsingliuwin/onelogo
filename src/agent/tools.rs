@@ -6,6 +6,7 @@ use crate::color::Rgb;
 use crate::geometry::Pt;
 use crate::model::templates::Pattern;
 use crate::model::{Command, Document, Motif, Outcome, ShapeGeom, ShapeId};
+use crate::agent::direction::CreativeDirection;
 use serde_json::{json, Value};
 use std::f64::consts::PI;
 
@@ -93,6 +94,16 @@ pub fn schemas() -> Value {
             "inner": { "type": "number", "description": "放射线离开中心的起点半径；条纹之间的间隙宽（默认等于条宽）" },
             "color": { "type": ["string", "null"], "description": "填色，十六进制或颜色名；null 表示清除填色（镂空）" }
         }), &["kind", "size", "color"])),
+        tool("propose_design_directions", "为一次新的设计确定方向。先读懂用户的需求，再从这家品牌本身出发——它是什么、想让人产生什么感受、名称或首字母里有什么可用——提出 3 个互不相同的设计方向：每个方向都要具体到这个品牌，换成别的品牌就不成立，并且说得出它的巧思（一形两读、负空间藏形、共用边、出人意料的比例）和三个层次（主体形、次级元素、细节）；只有一个主体形加一个配角的构思是草图，不要提。几个方向在寓意和构图上都要明显不同；避开靶心式同心圆、圆或六边形里放三角形或字母、三个交叠的圆、圆环开缺口、绕中心排列的花瓣或圆点这些用滥的构图；用户明确提出的构图、颜色、风格，每个方向都要遵守。系统会从中选定一个并返回，之后的设计严格按选定的方向进行。只在一次新的设计开始时调用一次，在画任何图形之前调用。", obj(json!({
+            "directions": { "type": "array", "description": "3 个设计方向；各字段都写成短语，不要写成段落", "items": obj(json!({
+                "concept": { "type": "string", "description": "一句话概念，不超过 35 字：用〈几何手法〉表达〈品牌含义〉，并点出它的巧思；其余理由不要写在这里" },
+                "composition": { "type": "string", "description": "构图，不超过 40 字：主体形与次级元素怎样安排在画面里，留白在哪里" },
+                "layers": { "type": "string", "description": "三个层次，用 / 分开、各一句，不超过 45 字：主体形 / 次级元素 / 细节。次级元素要与主体有关系（从主体延伸、共用一条边、在负空间里回应主体）" },
+                "action": { "type": "string", "description": "造型手法，例如切割、错位、负空间、共用形、条纹分割、渐变节奏、断开留白、交叠换色、旋转重复、弧线延伸" },
+                "weight": { "type": "string", "description": "分量：厚重、适中或轻盈" },
+                "palette": { "type": "string", "description": "色彩倾向，不超过 25 字" }
+            }), &["concept", "composition", "layers", "action", "weight", "palette"]) }
+        }), &["directions"])),
         tool("move_shape", "平移一个构建图形。", obj(json!({
             "id": { "type": "integer" }, "dx": { "type": "number" }, "dy": { "type": "number" }
         }), &["id", "dx", "dy"])),
@@ -125,6 +136,9 @@ pub fn schemas() -> Value {
         tool("fill_similar", "把与包含点 (x, y) 的区域几何相似的所有区域（含自身，即图案中的对称副本）统一设为同一颜色：未填充的填充，已填充的改色。color 为 null 时取消这些区域的填充。", obj(
             merge(vec![xy("区域内的点"), json!({ "color": { "type": ["string", "null"], "description": "目标颜色，null 表示取消填充" } })]),
             &["x", "y", "color"])),
+        tool("trim_fills", "沿构建图形 id 的轮廓裁剪已有的填色：这个图形的轮廓切开的已填色区域里，伸出轮廓之外的部分取消填色，轮廓之内的保持不变；没有被它切到的区域不受影响。把需要保留的部分包在轮廓里面，用它削去一组色块多余的一端（例如用一个向下的三角形把几道斜条纹削成螺钉的尖头，条纹在三角形里的部分保留，伸出去的部分去掉）。先用 add_polygon / add_circle / add_rect / add_motif 画出这个图形，再调用本工具。", obj(json!({
+            "id": { "type": "integer", "description": "用作裁剪轮廓的构建图形 id" }
+        }), &["id"])),
         tool("set_background", "设置画板背景色。", obj(json!({
             "color": { "type": ["string", "null"], "description": "背景色，null 表示透明" }
         }), &[])),
@@ -136,7 +150,7 @@ pub fn schemas() -> Value {
             "dx": { "type": "number", "description": "横向位移（向右为正）" },
             "dy": { "type": "number", "description": "纵向位移（向下为正）" }
         }), &["dx", "dy"])),
-        tool("check_design", "设计检查：对照商业级 logo 的标准给出数值和修改建议——主体大小与关键线的匹配、居中、面积重心、每种颜色在白色 / 黑色背景上的对比度与相邻颜色、小尺寸（64 / 48 / 32 / 24 / 16px）下各部分是否粘连或消失、最小细节、线条角度，并附 16px 与 32px 的单色剪影预览。issues 的每一项都带修法；初稿完成后调用，按建议修改后再检查。", obj(json!({}), &[])),
+        tool("check_design", "设计检查：对照商业级 logo 的标准给出数值和修改建议——主体大小与关键线的匹配、居中、面积重心、配色对比度、小尺寸（64 / 48 / 32 / 24 / 16px）下各部分是否粘连或消失、最小细节、线条角度；structure 给出画面的结构（色块、层次、镂空、重复元素，主体是否只是一整块单色），供打磨时对照；并附 16px 与 32px 的单色剪影预览。issues 的每一项都带修法。初稿完成后调用，按建议修改后再检查；通过之后结果里的 polish 会提示还需要打磨。", obj(json!({}), &[])),
         tool("clear", "清空全部构建图形与填充，重新开始。", obj(json!({}), &[])),
     ])
 }
@@ -291,6 +305,19 @@ fn region_json(doc: &Document, i: usize) -> Value {
     })
 }
 
+/// 整体缩放或平移之后，模型手里原有的区域坐标全部失效。把已填色区域现在的代表点直接
+/// 给出来，免得它拿旧坐标去改色、填到背景上。
+fn moved_regions_json(doc: &Document) -> Value {
+    let regions: Vec<Value> = (0..doc.arrangement.faces.len())
+        .filter(|&i| doc.fill_color_of_face(i).is_some())
+        .map(|i| region_json(doc, i))
+        .collect();
+    json!({
+        "note": "构图整体变了位置：之前得到的区域坐标已失效。下面是已填色区域现在的代表点；其它区域请重新 list_regions。",
+        "regions": regions,
+    })
+}
+
 /// ASCII 预览：`cols × rows` 网格，每个填色一种字母。
 pub fn preview(doc: &Document, cols: usize) -> Value {
     let rows = ((cols as f64) * (doc.artboard.h / doc.artboard.w)).round().max(1.0) as usize;
@@ -353,7 +380,32 @@ pub fn execute(doc: &mut Document, call: &ToolCall) -> Result<Value, String> {
     if args.get("x").and_then(Value::as_f64).is_some_and(f64::is_nan) {
         return Err("参数 `x`/`y` 缺失".into());
     }
-    execute_named(doc, &call.function.name, &args)
+    // 每个工具只报告自己这条命令取消掉的填色
+    doc.lost_fills.clear();
+    let mut out = execute_named(doc, &call.function.name, &args)?;
+    note_dropped_fills(doc, &mut out);
+    Ok(out)
+}
+
+/// 改动图形之后，有的填色会因为它所在的那块区域并进了旁边原本不是这种颜色的区域而被取消。
+/// 写进结果里，模型能当场知道少了一块并处理，不用等到预览时才发现。
+fn note_dropped_fills(doc: &Document, out: &mut Value) {
+    if doc.lost_fills.is_empty() {
+        return;
+    }
+    let Some(obj) = out.as_object_mut() else { return };
+    obj.insert(
+        "dropped_fills".into(),
+        json!({
+            "count": doc.lost_fills.len(),
+            "note": "这些填色所在的区域并进了旁边原本不是这种颜色的区域，已取消填色；需要的话请重新填色或调整图形",
+            "regions": doc
+                .lost_fills
+                .iter()
+                .map(|f| json!({ "x": (f.seed.x * 10.0).round() / 10.0, "y": (f.seed.y * 10.0).round() / 10.0, "color": f.color.to_hex() }))
+                .collect::<Vec<_>>(),
+        }),
+    );
 }
 
 fn execute_named(doc: &mut Document, name: &str, args: &Value) -> Result<Value, String> {
@@ -544,6 +596,7 @@ fn execute_named(doc: &mut Document, name: &str, args: &Value) -> Result<Value, 
                 result["issues"] = report["issues"].clone();
                 result["min_ok_px"] = report["small_size"]["min_ok_px"].clone();
             }
+            result["filled"] = moved_regions_json(doc);
             Ok(result)
         }
         "add_motif" => {
@@ -575,10 +628,36 @@ fn execute_named(doc: &mut Document, name: &str, args: &Value) -> Result<Value, 
                 _ => Ok(json!({ "ok": true, "ids": [], "filled": 0, "color": color.map(|c| c.to_hex()) })),
             }
         }
+        "propose_design_directions" => {
+            let list = CreativeDirection::parse_all(args)?;
+            let chosen = CreativeDirection::choose(&list);
+            Ok(json!({
+                "ok": true,
+                "count": list.len(),
+                "selected": {
+                    "concept": chosen.concept,
+                    "composition": chosen.composition,
+                    "layers": chosen.layers,
+                    "action": chosen.action,
+                    "weight": chosen.weight,
+                    "palette": chosen.palette,
+                },
+            }))
+        }
+        "trim_fills" => {
+            let id = shape_id(args)?;
+            let removed = match doc.execute(Command::TrimFills(id))? {
+                Outcome::FilledFaces(n) => n,
+                _ => 0,
+            };
+            Ok(json!({ "ok": true, "id": id.0, "removed": removed }))
+        }
         "move_design" => {
             let d = Pt::new(f64_arg(args, "dx")?, f64_arg(args, "dy")?);
             doc.execute(Command::TransformAll { factor: 1.0, about: Pt::default(), center: d })?;
-            Ok(json!({ "ok": true, "moved": [d.x, d.y] }))
+            let mut out = json!({ "ok": true, "moved": [d.x, d.y] });
+            out["filled"] = moved_regions_json(doc);
+            Ok(out)
         }
         "check_design" => crate::design::check(doc),
         "clear" => {

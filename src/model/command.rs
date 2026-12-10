@@ -29,6 +29,8 @@ pub enum Command {
     /// 给与 p 所在面几何相似的所有面（含自身）统一设置颜色：
     /// 未填充的填充、已填充的改色；None 表示取消这些面的填充。
     FillSimilar { p: Pt, color: Option<Rgb> },
+    /// 沿闭合图形的轮廓裁剪填色：它的轮廓切开的已填色区域，轮廓之外的部分取消填色。
+    TrimFills(ShapeId),
     SetBackground(Option<Rgb>),
     ClearFills,
     /// 清空全部构建图形与填充。
