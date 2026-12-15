@@ -6,11 +6,11 @@
 它们的交错自动把画板切分成许多**区域**，点选区域填色就得到一个几何 logo。
 内置 Agent 对话面板：说出需求，模型通过工具调用在画布上构图、填色，你能看到它每一步在做什么。
 
-Rust + [GPUI Kit](https://gpui-kit.com)（gpui-kit 0.13 / gpui-pre 0.3.16），目前面向 Windows。
+Rust + [GPUI Kit](https://gpui-kit.com)（gpui-kit 1.0.0 / GPUI 0.3.0），目前面向 Windows。
 
 ## 环境要求
 
-- Rust **1.100.0**（仓库里的 `rust-toolchain.toml` 已固定；gpui-pre-macros 0.3.16 用到了 1.99 之后才稳定的库特性）
+- Rust **1.100.0**（仓库里的 `rust-toolchain.toml` 已固定；gpui-kit 1.0.0 在这条工具链上编译验证）
 - Visual Studio 2022 Build Tools（Desktop development with C++）、Windows SDK、CMake（gpui-kit 官方要求 Rust ≥ 1.92 + MSVC + CMake）
 - 首次编译约 5 分钟（依赖树约 800 个包）
 
@@ -136,6 +136,7 @@ set_fill_color / set_background`、`move_shape / rotate_shape / scale_shape / re
 
 没有 API key 也想联调面板：`python scripts/fake_llm.py` 起一个按脚本返回工具调用的本地假模型服务，
 然后 `ONELOGO_BASE_URL=http://127.0.0.1:18765/v4 ONELOGO_API_KEY=x cargo run`。
+
 
 ### 设计方法
 
