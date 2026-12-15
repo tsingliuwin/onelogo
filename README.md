@@ -16,7 +16,7 @@ Rust + [GPUI Kit](https://gpui-kit.com)（gpui-kit 1.0.0 / GPUI 0.3.0），目�
 
 ```bash
 cargo run        # 启动应用
-cargo test       # 98 个测试：几何性质、文档模型、造型、文件扫描、Agent 循环与限流重试、设计检查、导出
+cargo test       # 99 个测试：几何性质、文档模型、造型、文件扫描、Agent 循环与限流重试、设计检查、导出
 ```
 
 ## 使用
@@ -85,7 +85,8 @@ onelogo --png 项目.onelogo.json logo.png 1024
 
 ### Agent 对话
 
-点击标题栏的**设置图标**（最小化按钮左边）打开设置弹窗：「模型」页填好模型地址、模型和 `api_key`，点「保存」立即生效，无需重启；「通用」页可选择浅色 / 深色 / 跟随系统外观。也可以手动编辑 `~/.onelogo/settings.json`：
+点击标题栏的**设置图标**（最小化按钮左边）打开设置弹窗：「模型」页填好模型地址、模型和 `api_key`，点「保存」立即生效，无需重启
+（地址要以 `http://` 或 `https://` 开头，模型名不能为空，工具轮数是正整数，温度在 0 到 2 之间；填错时会留在弹窗里，在对应输入框旁逐项提示）；「通用」页可选择浅色 / 深色 / 跟随系统外观。也可以手动编辑 `~/.onelogo/settings.json`：
 
 ```json
 {
@@ -102,6 +103,7 @@ onelogo --png 项目.onelogo.json logo.png 1024
 - 任何 **OpenAI 兼容**的 function calling 接口都可以：改 `base_url` 与 `model`。
 - 智谱 Coding Plan 用户请改用套餐端点 `https://open.bigmodel.cn/api/coding/paas/v4`（是否允许用于非编程场景请自行确认套餐条款）。
 - 环境变量 `ONELOGO_API_KEY` / `ONELOGO_BASE_URL` / `ONELOGO_MODEL` 优先于文件。
+- 设置、工作区记忆和会话历史默认都放在 `~/.onelogo`；设置环境变量 `ONELOGO_DATA_DIR` 可以把这个目录改到别处。
 - 模型返回 **429 限流**时自动重试 3 次：等待时间优先取响应头 `Retry-After`（上限 30 秒），否则按 1s / 2s / 4s 退避；
   重试进度在对话面板显示为灰字一行，重试耗尽才报错。
 
@@ -137,6 +139,11 @@ set_fill_color / set_background`、`move_shape / rotate_shape / scale_shape / re
 没有 API key 也想联调面板：`python scripts/fake_llm.py` 起一个按脚本返回工具调用的本地假模型服务，
 然后 `ONELOGO_BASE_URL=http://127.0.0.1:18765/v4 ONELOGO_API_KEY=x cargo run`。
 
+**脚本化界面检查**：`python scripts/ui_check.py` 用 gpui-kit 的 driver 驱动一个真实的窗口，对着假模型把关键操作自动走一遍：
+启动后的快捷键（`Ctrl+Shift+M`、`Ctrl+Shift+F`）、对话简易模式、一次完整的对话回合、`Ctrl+N`，
+以及设置弹窗的校验与保存，共 30 项，全过返回 0。它自己编译（`cargo build --features ui-driver`）、自己起假模型，
+并用 `ONELOGO_DATA_DIR` 指向 `target/ui-check/` 下的一个独立数据目录，不会读写你的 `~/.onelogo`。
+只能在 debug 构建里用；Windows 上 driver 不能截图，所以核对的是元素、状态和落盘的结果，外观仍要人工看。
 
 ### 设计方法
 

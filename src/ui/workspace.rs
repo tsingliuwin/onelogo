@@ -281,6 +281,9 @@ impl Workspace {
         }
         // 启动后检查更新，运行期间定时再查
         ws.start_update_checks(cx);
+        // 快捷键要等窗口里有元素获得焦点才会分发：启动时先让画布获得焦点，
+        // 这样一打开就能用 Ctrl+N、工具快捷键，不必先点一下画布
+        ws.canvas_focus.focus(window, cx);
         ws
     }
 

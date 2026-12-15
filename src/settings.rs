@@ -1,13 +1,22 @@
 //! 全局设置：`~/.onelogo/settings.json`（模型接口 + 界面状态），首次运行自动生成模板。
 //! 默认工作区在 `~/.onelogo/logos`（见 [`crate::model::files::default_dir`]）。
+//! 数据目录可以用环境变量 `ONELOGO_DATA_DIR` 改到别处，见 [`data_dir`]。
 
 use crate::agent::config::LlmConfig;
 use crate::model::files;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// 用户主目录下的应用数据目录：`~/.onelogo`。
+/// 应用数据目录：默认是用户主目录下的 `~/.onelogo`。
+///
+/// 设置了环境变量 `ONELOGO_DATA_DIR` 时改用该目录，设置、工作区记忆和会话历史都落在里面。
+/// 脚本化界面检查（`scripts/ui_check.py`）靠它使用一个独立的空目录，不读写用户自己的数据。
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("ONELOGO_DATA_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".onelogo")

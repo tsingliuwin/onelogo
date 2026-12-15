@@ -38,10 +38,7 @@ pub struct FileNode {
 
 /// 默认的 logo 工作区：`~/.onelogo/logos`（不存在则创建）。
 pub fn default_dir() -> PathBuf {
-    let dir = dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".onelogo")
-        .join("logos");
+    let dir = crate::settings::data_dir().join("logos");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

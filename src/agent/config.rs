@@ -59,4 +59,68 @@ impl LlmConfig {
     pub fn chat_url(&self) -> String {
         format!("{}/chat/completions", self.base_url)
     }
+
+    /// 校验设置弹窗里填写的模型地址、模型名、最大工具轮数和温度（都是输入框里的原文）。
+    /// 哪一项有问题就给出对应的提示；密钥不校验，可以留空改由环境变量提供。
+    pub fn validate(
+        base_url: &str,
+        model: &str,
+        max_tool_rounds: &str,
+        temperature: &str,
+    ) -> ConfigErrors {
+        let url = base_url.trim();
+        let after_scheme = ["http://", "https://"].iter().find_map(|scheme| {
+            url.to_ascii_lowercase()
+                .starts_with(scheme)
+                .then(|| &url[scheme.len()..])
+        });
+        // 协议头之后、第一个斜杠之前是主机名
+        let host = after_scheme
+            .map(|rest| rest.split('/').next().unwrap_or("").trim())
+            .unwrap_or("");
+        let base_url = if url.is_empty() {
+            problem_if(true, "请填写模型地址")
+        } else if after_scheme.is_none() {
+            problem_if(true, "地址需要以 http:// 或 https:// 开头")
+        } else {
+            problem_if(host.is_empty(), "地址不完整，缺少主机名")
+        };
+        let rounds_ok = max_tool_rounds
+            .trim()
+            .parse::<u32>()
+            .is_ok_and(|n| n >= 1);
+        let temperature_ok = temperature
+            .trim()
+            .parse::<f32>()
+            .is_ok_and(|t| (0.0..=2.0).contains(&t));
+        ConfigErrors {
+            base_url,
+            model: problem_if(model.trim().is_empty(), "请填写模型名称"),
+            max_tool_rounds: problem_if(!rounds_ok, "请输入大于 0 的整数"),
+            temperature: problem_if(!temperature_ok, "请输入 0 到 2 之间的数字"),
+        }
+    }
+}
+
+/// 设置表单里各项的校验错误；`None` 表示这一项没有问题。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigErrors {
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub max_tool_rounds: Option<String>,
+    pub temperature: Option<String>,
+}
+
+impl ConfigErrors {
+    pub fn is_empty(&self) -> bool {
+        self.base_url.is_none()
+            && self.model.is_none()
+            && self.max_tool_rounds.is_none()
+            && self.temperature.is_none()
+    }
+}
+
+/// 这一项有问题时返回提示文字，没有问题时返回 `None`。
+fn problem_if(invalid: bool, message: &str) -> Option<String> {
+    invalid.then(|| message.to_string())
 }

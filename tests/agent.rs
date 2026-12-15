@@ -1521,3 +1521,53 @@ fn a_new_design_is_polished_before_it_is_delivered() {
     };
     assert!(messages.iter().all(|m| !m.content.starts_with(NUDGE)));
 }
+
+#[test]
+fn settings_form_validation_names_each_invalid_field() {
+    let none = LlmConfig::validate("", "", "", "");
+    assert!(none.base_url.is_some());
+    assert!(none.model.is_some());
+    assert!(none.max_tool_rounds.is_some());
+    assert!(none.temperature.is_some());
+
+    // 前后空白、地址末尾的斜杠、大写的协议头都不算错；边界值 0 和 2 有效
+    let ok = LlmConfig::validate(
+        " HTTPS://open.bigmodel.cn/api/paas/v4/ ",
+        " glm-5.3 ",
+        "1",
+        " 2 ",
+    );
+    assert!(ok.is_empty(), "{ok:?}");
+    assert!(LlmConfig::validate("http://127.0.0.1:18765/v4", "m", "4294967295", "0").is_empty());
+
+    let bad = LlmConfig::validate("ftp://example.com/v4", "glm", "0", "2.5");
+    assert_eq!(bad.base_url.as_deref(), Some("地址需要以 http:// 或 https:// 开头"));
+    assert_eq!(bad.model, None);
+    assert_eq!(bad.max_tool_rounds.as_deref(), Some("请输入大于 0 的整数"));
+    assert_eq!(bad.temperature.as_deref(), Some("请输入 0 到 2 之间的数字"));
+
+    assert_eq!(
+        LlmConfig::validate("", "glm", "1", "0").base_url.as_deref(),
+        Some("请填写模型地址")
+    );
+    assert_eq!(
+        LlmConfig::validate("https:///v4", "glm", "1", "0").base_url.as_deref(),
+        Some("地址不完整，缺少主机名")
+    );
+    assert_eq!(
+        LlmConfig::validate("http://h/v4", "  ", "1", "0").model.as_deref(),
+        Some("请填写模型名称")
+    );
+    for rounds in ["abc", "1.5", "-1", "4294967296"] {
+        assert!(
+            LlmConfig::validate("http://h/v4", "m", rounds, "0").max_tool_rounds.is_some(),
+            "{rounds}"
+        );
+    }
+    for temperature in ["abc", "-0.1", "2.01", "inf", "nan"] {
+        assert!(
+            LlmConfig::validate("http://h/v4", "m", "1", temperature).temperature.is_some(),
+            "{temperature}"
+        );
+    }
+}

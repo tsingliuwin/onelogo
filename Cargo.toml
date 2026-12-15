@@ -29,6 +29,11 @@ zip = "2"
 # release binary.
 minisign = "0.9.1"
 
+[features]
+# 脚本化界面检查（python scripts/ui_check.py）需要：让 gpui-kit 的 driver 在 debug 构建里
+# 接受脚本驱动窗口。平时不启用，发布构建里不会编进去（driver 在 release 构建里也不会启动）。
+ui-driver = ["gpui-kit/driver"]
+
 [build-dependencies]
 # 把 assets/icon.ico 嵌入 exe（build.rs；仅 Windows 目标实际生效）
 winresource = "0.1"
