@@ -32,6 +32,9 @@ pub enum ChatItem {
     Error(String),
     /// 进度提示（限流重试等），灰字一行。
     Notice(String),
+    /// 模型动笔前的思考进度：到目前为止收到的推理字数。瞬态的一行——模型开始回答
+    /// （文字或工具）或回合结束时去掉。
+    Thinking(usize),
     /// 这一次选定的设计方向（模型按需求提出、应用选定），一张卡片。
     Direction(String),
     /// 分隔线：其上的早期对话已被压缩为摘要（展示保留全部历史）。
@@ -74,6 +77,7 @@ const EXAMPLES: [&str; 3] = [
 fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
     match ev {
         AgentEvent::TextDelta(s) => {
+            drop_thinking(&mut run.chat);
             let streaming_last =
                 matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, .. }));
             if !streaming_last {
@@ -87,7 +91,19 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
                 text.push_str(s);
             }
         }
+        AgentEvent::Thinking(chars) => {
+            // 思考进度出现时，末尾那个空白的助手气泡先让位（它只显示一行「正在思考…」）
+            if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
+            {
+                run.chat.pop();
+            }
+            match run.chat.last_mut() {
+                Some(ChatItem::Thinking(total)) => *total = *chars,
+                _ => run.chat.push(ChatItem::Thinking(*chars)),
+            }
+        }
         AgentEvent::ToolStart { name, args } => {
+            drop_thinking(&mut run.chat);
             finish_streaming_items(&mut run.chat);
             run.chat.push(ChatItem::Tool {
                 name: name.clone(),
@@ -107,6 +123,7 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
         }
         AgentEvent::Direction(text) => {
             // 设计方向卡片排在用户消息之后、助手的说明之前
+            drop_thinking(&mut run.chat);
             if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
             {
                 run.chat.pop();
@@ -114,6 +131,7 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
             run.chat.push(ChatItem::Direction(text.clone()));
         }
         AgentEvent::Notice(note) => {
+            drop_thinking(&mut run.chat);
             if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
             {
                 run.chat.pop();
@@ -122,6 +140,7 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
         }
         AgentEvent::Compacted(_) => {
             run.compressing = false;
+            drop_thinking(&mut run.chat);
             if matches!(run.chat.last(), Some(ChatItem::Assistant { streaming: true, text }) if text.is_empty())
             {
                 run.chat.pop();
@@ -136,6 +155,7 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
             run.doc = doc.clone();
         }
         AgentEvent::Done { messages, summary, .. } => {
+            drop_thinking(&mut run.chat);
             finish_streaming_items(&mut run.chat);
             run.chat_messages = messages.iter().filter(|m| m.role != "system").cloned().collect();
             run.chat_summary = summary.clone();
@@ -143,6 +163,7 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
             run.compressing = false;
         }
         AgentEvent::Error(e) => {
+            drop_thinking(&mut run.chat);
             finish_streaming_items(&mut run.chat);
             run.chat.push(ChatItem::Error(e.clone()));
             run.busy = false;
@@ -150,8 +171,29 @@ fn apply_event_to_run(run: &mut ChatRun, ev: &AgentEvent) {
     }
 }
 
+/// 去掉末尾的思考进度行（模型的回答开始了，或回合结束）。
+fn drop_thinking(chat: &mut Vec<ChatItem>) {
+    if matches!(chat.last(), Some(ChatItem::Thinking(_))) {
+        chat.pop();
+    }
+}
+
+/// 数字每三位加一个千分位逗号（12345 → 12,345）。
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// 结束末尾的流式助手气泡：空文本补「（无文字说明）」。
 fn finish_streaming_items(chat: &mut Vec<ChatItem>) {
+    drop_thinking(chat);
     if let Some(ChatItem::Assistant { streaming, text, .. }) = chat.last_mut() {
         if *streaming && text.is_empty() {
             *text = "（无文字说明）".to_string();
@@ -407,6 +449,7 @@ impl Workspace {
     }
 
     fn finish_streaming(&mut self) {
+        drop_thinking(&mut self.chat);
         if let Some(ChatItem::Assistant { streaming, text, .. }) = self.chat.last_mut() {
             if *streaming && text.is_empty() {
                 *text = "（无文字说明）".to_string();
@@ -623,9 +666,22 @@ impl Workspace {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("正在思考…"),
+                            .child(if text.is_empty() { "正在思考…" } else { "正在输出…" }),
                     )
                 })
+                .into_any_element(),
+            ChatItem::Thinking(chars) => h_flex()
+                // 登记到界面查询里并标成状态角色：脚本检查和读屏软件都能知道模型正在思考
+                .id(ElementId::NamedInteger("chat-thinking".into(), idx as u64))
+                .test_support()
+                .role(Role::Status)
+                .aria_label(format!("正在思考，已 {chars} 字符"))
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .text_color(muted)
+                .child(Icon::new(Lucide::LoaderCircle).xsmall())
+                .child(format!("正在思考…（已 {} 字符）", thousands(*chars)))
                 .into_any_element(),
             ChatItem::Tool { name, args, ok, summary } => {
                 let (icon, color) = match ok {
@@ -816,7 +872,7 @@ impl Workspace {
         let (popover, muted, danger) = (theme.popover, theme.muted_foreground, theme.danger);
         let busy = self.agent_busy;
 
-        // 上方一行：最近的活动。流式文字 > 执行中的工具 > 错误 > 思考中
+        // 上方一行：最近的活动。流式文字 > 执行中的工具 > 错误 > 思考进度 > 压缩
         let status: Option<(String, bool)> = match self.chat.last() {
             Some(ChatItem::Assistant { text, streaming: true }) if !text.is_empty() => {
                 Some((text.clone(), false))
@@ -825,6 +881,9 @@ impl Workspace {
                 Some((format!("正在执行 {name}…"), false))
             }
             Some(ChatItem::Error(e)) => Some((e.clone(), true)),
+            Some(ChatItem::Thinking(chars)) => {
+                Some((format!("正在思考…（已 {} 字符）", thousands(*chars)), false))
+            }
             _ if self.compressing => Some(("上下文正在压缩…".to_string(), false)),
             _ if busy => Some(("正在思考…".to_string(), false)),
             _ => None,
@@ -906,5 +965,97 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation()),
             )
+    }
+}
+
+// 这里不 `use super::*`：上层整体引入了 gpui_kit，其中的 `test` 宏会盖住内建的 `#[test]`。
+#[cfg(test)]
+mod tests {
+    use super::{apply_event_to_run, thousands, ChatItem, ChatRun};
+    use crate::agent::session::AgentEvent;
+    use crate::model::Document;
+
+    /// 一个刚开始的回合：用户刚发出一句话，末尾是等待中的空白助手气泡。
+    fn running() -> ChatRun {
+        ChatRun {
+            id: 0,
+            path: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            doc: Document::new(Default::default()),
+            chat: vec![
+                ChatItem::User("画一个圆".into()),
+                ChatItem::Assistant {
+                    text: String::new(),
+                    streaming: true,
+                },
+            ],
+            chat_messages: Vec::new(),
+            chat_summary: None,
+            agent_before: None,
+            busy: true,
+            compressing: false,
+        }
+    }
+
+    fn has_thinking(chat: &[ChatItem]) -> bool {
+        chat.iter().any(|item| matches!(item, ChatItem::Thinking(_)))
+    }
+
+    #[test]
+    fn thinking_progress_replaces_the_blank_bubble_until_the_answer_starts() {
+        let mut run = running();
+        apply_event_to_run(&mut run, &AgentEvent::Thinking(120));
+        apply_event_to_run(&mut run, &AgentEvent::Thinking(340));
+        assert_eq!(run.chat.last(), Some(&ChatItem::Thinking(340)), "同一行原地更新");
+        assert_eq!(run.chat.len(), 2, "空白的助手气泡让位给思考进度");
+
+        apply_event_to_run(&mut run, &AgentEvent::TextDelta("好了".into()));
+        assert!(matches!(run.chat.last(), Some(ChatItem::Assistant { text, streaming: true }) if text == "好了"));
+        assert!(!has_thinking(&run.chat), "回答开始后进度行去掉");
+
+        let mut run = running();
+        apply_event_to_run(&mut run, &AgentEvent::Thinking(9));
+        apply_event_to_run(&mut run, &AgentEvent::ToolStart { name: "add_circle".into(), args: serde_json::json!({}) });
+        assert!(matches!(run.chat.last(), Some(ChatItem::Tool { .. })));
+        assert!(!has_thinking(&run.chat));
+    }
+
+    #[test]
+    fn thinking_progress_does_not_outlive_the_turn() {
+        // 模型只推理、什么都没给出：回合结束或被停止之后不留下「正在思考」
+        let mut run = running();
+        apply_event_to_run(&mut run, &AgentEvent::Thinking(5000));
+        apply_event_to_run(
+            &mut run,
+            &AgentEvent::Done {
+                messages: Vec::new(),
+                cancelled: true,
+                summary: None,
+            },
+        );
+        assert!(matches!(run.chat.last(), Some(ChatItem::User(_))), "{:?}", run.chat);
+        assert!(!has_thinking(&run.chat));
+        assert!(!run.busy);
+
+        let mut run = running();
+        apply_event_to_run(&mut run, &AgentEvent::Thinking(7));
+        apply_event_to_run(&mut run, &AgentEvent::Error("断了".into()));
+        assert_eq!(run.chat.last(), Some(&ChatItem::Error("断了".into())));
+        assert!(!has_thinking(&run.chat));
+
+        // 空回复的提醒接在进度行的位置上，而不是留在它后面
+        let mut run = running();
+        apply_event_to_run(&mut run, &AgentEvent::Thinking(7));
+        apply_event_to_run(&mut run, &AgentEvent::Notice("模型返回了空回复，请它继续".into()));
+        assert!(matches!(run.chat.last(), Some(ChatItem::Notice(_))));
+        assert!(!has_thinking(&run.chat));
+    }
+
+    #[test]
+    fn thousands_are_grouped() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1234), "1,234");
+        assert_eq!(thousands(111989), "111,989");
     }
 }

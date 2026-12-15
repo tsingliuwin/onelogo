@@ -25,6 +25,9 @@ pub enum AgentEvent {
     // Clone：多对话并行时事件要同时更新后台运行槽与当前视图
     /// 助手文本增量。
     TextDelta(String),
+    /// 模型在动笔前推理（思考）的进度：到目前为止收到的推理字数。聊天面板显示为一行
+    /// 「正在思考…」——有的模型一轮要推理几万个 token，不显示的话界面看起来像卡死了。
+    Thinking(usize),
     ToolStart {
         name: String,
         args: Value,
@@ -93,6 +96,50 @@ struct Polish {
 /// 流程提示消息的前缀：应用写给模型、让它把流程走完的提醒，聊天面板不显示。
 pub const NUDGE: &str = "【流程提示】";
 
+/// 一轮回复既没有文字也没有工具调用时，提醒模型继续的次数（再空就明确报错，不再无声结束）。
+pub const MAX_EMPTY_REPLIES: u32 = 1;
+
+/// 思考进度向界面报告的最小间隔：推理增量很密，逐条发只会徒增重绘。
+const THINKING_EVERY: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// 本轮的思考进度：累计推理字数，按时间节流。第一段立即报告（让用户知道模型在动）。
+#[derive(Default)]
+struct ThinkingProgress {
+    chars: usize,
+    last: Option<std::time::Instant>,
+}
+
+impl ThinkingProgress {
+    /// 收到一段推理增量；需要更新界面时返回累计字数。
+    fn push(&mut self, delta: &str, now: std::time::Instant) -> Option<usize> {
+        self.chars += delta.chars().count();
+        let due = self.last.is_none_or(|t| now.duration_since(t) >= THINKING_EVERY);
+        due.then(|| {
+            self.last = Some(now);
+            self.chars
+        })
+    }
+}
+
+/// 模型连续返回空回复时的错误说明。
+fn empty_reply_error() -> String {
+    format!(
+        "模型连续返回空回复（没有文字，也没有工具调用），已停止。可能是接口在模型输出前断开了连接，\
+         或者模型把时间都花在了推理上：可以换一个模型再试，或在设置的「附加请求参数」里关闭模型推理。\
+         请求日志：{}",
+        crate::agent::llm::log_path().display()
+    )
+}
+
+/// 用户停止后，没执行的工具调用补上的结果（历史里每次调用都要有对应的结果，
+/// 严格的接口会拒绝没有结果的工具调用）。
+fn stopped_result() -> Value {
+    json!({
+        "stopped": true,
+        "error": "用户停止了这次执行，这个调用没有生效",
+    })
+}
+
 const POLISH_FIRST: &str = "初稿通过了检查，但还不能交付：第一稿很少是最好的方案。按方法论的「打磨」一步，对照概念和预览找出至少 3 处可以更好的地方（主体形是否还是完整的基本形、三个层次是否齐全、比例与留白、巧思是否读得出来），再做至少 2 处造型上的修改，然后重新检查。只改颜色不算造型修改。";
 
 /// 发请求的函数：真实实现为 `llm::request_blocking`，测试可注入假实现。
@@ -118,6 +165,9 @@ pub fn trim_history(messages: &[Message]) -> Vec<Message> {
 pub fn summarize(payload: &Value) -> String {
     match payload {
         Value::Object(o) => {
+            if o.get("stopped") == Some(&Value::Bool(true)) {
+                return "已停止，没有执行".to_string();
+            }
             if let Some(err) = o.get("error").and_then(Value::as_str) {
                 return format!("错误：{err}");
             }
@@ -241,8 +291,24 @@ pub fn run_turn(
     let fresh = input.fresh_design;
     // 流程提示各至多一次：没做检查就想结束、打磨没做完就想结束
     let mut nudges = (false, false);
+    // 空回复提醒过一次之后仍为空，才明确报错
+    let mut empties = 0u32;
+    // 被用户停止时的收尾：落盘已完成的对话，按「已停止」结束（不是出错）
+    let stopped = |messages: Vec<Message>, summary: Option<String>| {
+        persist(&messages, persist_from + 1);
+        send(AgentEvent::Done {
+            messages,
+            cancelled: true,
+            summary,
+        });
+    };
 
     for _ in 0..cfg.max_tool_rounds {
+        // 上一轮执行工具的途中被停止：不再请求模型
+        if cancel.load(Ordering::Relaxed) {
+            stopped(messages, summary);
+            return;
+        }
         // 设计方向选定后并入系统提示词：之后各轮都按选定的方向进行
         if let Some(d) = state.borrow().direction.clone() {
             messages[0] = Message::system(&format!("{base_system}{}", d.section()));
@@ -252,6 +318,8 @@ pub fn run_turn(
         // doc 与已执行工具的结果消息放进 RefCell 供 sink 共享，流结束后取回。
         // （结果消息须排在 assistant 消息之后，所以先收集、Done 后统一按序并入。）
         let mut collected: Vec<LlmEvent> = Vec::new();
+        // 思考进度按轮计：每轮请求从 0 重新数
+        let mut thinking = ThinkingProgress::default();
         let exec = std::cell::RefCell::new(EagerExec {
             doc,
             tool_msgs: Vec::new(),
@@ -261,6 +329,12 @@ pub fn run_turn(
                 LlmEvent::Delta(s) => {
                     send(AgentEvent::TextDelta(s.clone()));
                     collected.push(LlmEvent::Delta(s));
+                }
+                // 推理只用来显示进度，不进对话历史
+                LlmEvent::Reasoning(s) => {
+                    if let Some(chars) = thinking.push(&s, std::time::Instant::now()) {
+                        send(AgentEvent::Thinking(chars));
+                    }
                 }
                 LlmEvent::ToolReady(call) => {
                     // 流中被取消：跳过执行，流结束后统一收尾
@@ -273,6 +347,10 @@ pub fn run_turn(
                 ev => collected.push(ev),
             };
             if let Err(e) = request(cfg, &messages, &schemas, &mut sink) {
+                if cancel.load(Ordering::Relaxed) {
+                    stopped(messages, summary);
+                    return;
+                }
                 // 请求失败也要把已进行的对话落盘（至少保留用户消息与已完成的工具往返）
                 persist(&messages, persist_from + 1);
                 send(AgentEvent::Error(e));
@@ -293,10 +371,32 @@ pub fn run_turn(
                     send(AgentEvent::Error(e));
                     return;
                 }
-                // ToolReady 已在流中执行，不会进 collected
+                // ToolReady 与思考进度已在 sink 里处理，不会进 collected
                 LlmEvent::ToolReady(_) => {}
+                LlmEvent::Reasoning(_) => {}
             }
         }
+        if turn.text.trim().is_empty() && turn.tool_calls.is_empty() {
+            // 空回复：既没有文字也没有工具调用。多半是接口在模型给出内容前断开了流，
+            // 或者模型把这一轮的输出都花在了推理上。以前这里按正常结束收尾，界面上
+            // 什么都不提示——现在提醒模型接着做，提醒过仍为空才明确报错
+            if cancel.load(Ordering::Relaxed) {
+                stopped(messages, summary);
+                return;
+            }
+            empties += 1;
+            if empties > MAX_EMPTY_REPLIES {
+                persist(&messages, persist_from + 1);
+                send(AgentEvent::Error(empty_reply_error()));
+                return;
+            }
+            send(AgentEvent::Notice("模型返回了空回复，请它继续".into()));
+            messages.push(Message::user(&format!(
+                "{NUDGE}你上一条回复是空的：既没有文字，也没有工具调用。请从中断的地方接着做：直接给出具体内容或调用工具，不要重复已经完成的步骤。"
+            )));
+            continue;
+        }
+        empties = 0;
         messages.push(turn.to_message());
         if turn.tool_calls.is_empty() {
             // 新的设计：没做完整的设计检查、或者打磨还没做完，就想结束——提醒它继续
@@ -317,22 +417,28 @@ pub fn run_turn(
         // ToolReady 与 take_turn 同序同名过滤，tool_msgs 恰是 tool_calls 的前缀。
         let executed = tool_msgs.len();
         messages.extend(tool_msgs);
-        // 未在流中执行的工具（直接给 Done 的测试脚本、流中被取消）：照旧执行
-        for (i, call) in turn.tool_calls.into_iter().enumerate() {
+        // 未在流中执行的工具（直接给 Done 的测试脚本）：照旧执行。
+        // 流中被取消的那次请求里一个都不会在流中执行，余下的在下面统一补结果。
+        let planned = turn.tool_calls;
+        let mut stopped_from = None;
+        for (i, call) in planned.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
-                persist(&messages, persist_from + 1);
-                send(AgentEvent::Done {
-                    messages,
-                    cancelled: true,
-                    summary,
-                });
-                return;
+                stopped_from = Some(i);
+                break;
             }
-            if i < executed {
-                continue;
+            if i >= executed {
+                let payload = execute_tool(&mut doc, call, &send, &calls, &state, fresh);
+                messages.push(Message::tool(&call.id, payload.to_string()));
             }
-            let payload = execute_tool(&mut doc, &call, &send, &calls, &state, fresh);
-            messages.push(Message::tool(&call.id, payload.to_string()));
+        }
+        if let Some(from) = stopped_from {
+            // 停止之后余下的调用都没有执行：逐个补上结果，历史里每次调用都有对应的结果
+            // （流里已经执行过的那前 executed 个已有结果，不重复补）
+            for call in &planned[from.max(executed)..] {
+                messages.push(Message::tool(&call.id, stopped_result().to_string()));
+            }
+            stopped(messages, summary);
+            return;
         }
         // 选定设计方向的那次调用之后，把方向写进对话：之后各轮都能看到，重新打开时也会显示
         if let Some((id, note)) = state.borrow_mut().note.take() {
@@ -572,6 +678,8 @@ fn compact(
             }
             // 摘要请求不带工具，不会出现
             LlmEvent::ToolReady(_) => {}
+            // 摘要请求只要文字，不显示思考进度
+            LlmEvent::Reasoning(_) => {}
             LlmEvent::Error(_) => {}
         };
         request(cfg, &msgs, &Value::Null, &mut sink)
@@ -608,13 +716,25 @@ pub fn spawn_turn(
         let hook = |note: &str| {
             let _ = tx.unbounded_send(AgentEvent::Notice(note.to_string()));
         };
+        // 请求日志放在数据目录下；停止时请求层立即断开，不等模型把这一轮生成完
+        let log = crate::agent::llm::log_path();
         run_turn(
             &cfg,
             input,
             doc,
             &tx,
             &|cfg, msgs, tools, sink| {
-                crate::agent::llm::request_blocking_with_hook(cfg, msgs, tools, sink, &hook)
+                crate::agent::llm::request_blocking_with_hook(
+                    cfg,
+                    msgs,
+                    tools,
+                    sink,
+                    &crate::agent::llm::RequestOptions {
+                        hook: Some(&hook),
+                        cancel: Some(&cancel),
+                        log: Some(&log),
+                    },
+                )
             },
             &cancel,
         );

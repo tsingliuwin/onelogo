@@ -249,7 +249,19 @@ SETTINGS_FIELDS = {
     "API Key": "settings-api-key",
     "最大工具轮数": "settings-max-rounds",
     "温度": "settings-temperature",
+    "附加请求参数": "settings-extra-body",
 }
+
+# 对话面板上思考进度行的角色与标签前缀（scripts/ui_check.py 靠它们找到这一行）
+THINKING = "role:status"
+
+
+def request_log():
+    """请求日志里的全部记录（每次请求一行 JSON）。"""
+    path = DATA / "logs" / "llm.log"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def run_checks(check):
@@ -308,6 +320,18 @@ def run_checks(check):
     d.send(f"type {REQUEST}")
     d.send("key enter")
 
+    # 假模型在选定方向后的那一轮先慢慢推理：面板上应出现思考进度，并且字数在增长
+    check.wait_until(lambda: check.count(THINKING) == 1, 10, "思考进度出现")
+    first = check.find(THINKING)[0]["label"]
+    that("模型推理时面板显示思考进度", first.startswith("正在思考"), first)
+
+    def thinking_grew():
+        found = check.find(THINKING)
+        return bool(found) and found[0]["label"] != first
+    check.wait_until(thinking_grew, 10, "思考进度增长")
+    second = check.find(THINKING)[0]["label"]
+    that("思考进度随推理更新", second.startswith("正在思考") and second != first, second)
+
     def turn_finished():
         # 回合结束时才把这一轮的消息写进会话文件
         return any(
@@ -316,6 +340,19 @@ def run_checks(check):
         )
     check.wait_until(turn_finished, 30, "对话回合结束")
     that("对话回合跑完，会话历史写盘", True)
+    that("回答开始后思考进度去掉", check.count(THINKING) == 0, f"{check.find(THINKING)}")
+    log = request_log()
+    that("每次请求都在请求日志里留下一行", len(log) >= 13 and all(r.get("status") == 200 for r in log), f"{len(log)} 行：{log[:1]}")
+    reasoning = [r for r in log if r.get("reasoning_chars", 0) > 0]
+    that(
+        "请求日志记下推理字数、工具调用和耗时",
+        len(reasoning) == 1 and reasoning[0]["tool_calls"] == 1 and reasoning[0]["reasoning_s"] <= reasoning[0]["total_s"],
+        f"{reasoning}",
+    )
+    that(
+        "请求日志不记对话内容和密钥",
+        all(REQUEST not in json.dumps(r, ensure_ascii=False) and "api_key" not in r for r in log),
+    )
     that(
         "第一句话落成以需求命名的 logo 文件",
         any(p.name.startswith("为一家茶饮品牌设计") for p in LOGOS.glob("*.onelogo.json")),
@@ -336,25 +373,43 @@ def run_checks(check):
     d.send(f"click {label_selector('模型')}")
     that("模型页有「保存」「取消」", check.count(label_selector("保存")) == 1 and check.count(label_selector("取消")) == 1)
     that(
-        "模型页有 5 个输入框",
+        "模型页有 6 个输入框",
         all(check.count(f"id:{element}") == 1 for element in SETTINGS_FIELDS.values()),
+        f"{ {name: check.count(f'id:{element}') for name, element in SETTINGS_FIELDS.items()} }",
     )
 
-    # 把模型名清空再保存：应当留在弹窗里，并且不写设置文件
+    # 模型名清空、附加请求参数不是 JSON 对象：保存应当被拦下，并且不写设置文件
     d.send(f"click id:{SETTINGS_FIELDS['模型']}")
     d.send("key ctrl-a")
     d.send("key backspace")
+    d.send(f"click id:{SETTINGS_FIELDS['附加请求参数']}")
+    d.send('type {"reasoning_effort": nope}')
     d.send(f"click {label_selector('保存')}")
     time.sleep(0.5)
-    that("模型名为空时保存，弹窗不关闭", check.count(label_selector("保存")) == 1)
-    that("模型名为空时保存，设置不被改写", saved_settings()["model"] == "fake", saved_settings()["model"])
+    that("有填写错误时保存，弹窗不关闭", check.count(label_selector("保存")) == 1)
+    that("有填写错误时保存，设置不被改写", saved_settings()["model"] == "fake", saved_settings()["model"])
 
+    # 只改好模型名：附加请求参数仍然不对，还是不能保存
+    d.send(f"click id:{SETTINGS_FIELDS['模型']}")
     d.send("type fake-2")
+    d.send(f"click {label_selector('保存')}")
+    time.sleep(0.5)
+    that("附加请求参数不是 JSON 对象时保存，弹窗不关闭", check.count(label_selector("保存")) == 1)
+    that("附加请求参数不对时不写设置文件", saved_settings()["model"] == "fake", saved_settings()["model"])
+
+    d.send(f"click id:{SETTINGS_FIELDS['附加请求参数']}")
+    d.send("key ctrl-a")
+    d.send('type {"reasoning_effort":"none"}')
     d.send(f"click {label_selector('保存')}")
     check.wait_until(lambda: check.count(label_selector("保存")) == 0, 5, "设置弹窗关闭")
     time.sleep(0.8)  # 等弹窗的遮罩淡出
-    that("填好模型名后保存，弹窗关闭", True)
+    that("全部填对后保存，弹窗关闭", True)
     that("新模型名写入设置文件", saved_settings()["model"] == "fake-2", saved_settings()["model"])
+    that(
+        "附加请求参数写入设置文件",
+        saved_settings().get("extra_body") == '{"reasoning_effort":"none"}',
+        saved_settings().get("extra_body"),
+    )
 
 
 def main():

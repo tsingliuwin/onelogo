@@ -29,6 +29,8 @@ pub struct SettingsForm {
     pub api_key: Entity<InputState>,
     pub max_rounds: Entity<InputState>,
     pub temperature: Entity<InputState>,
+    /// 附加请求参数（JSON 对象的文本）。
+    pub extra_body: Entity<InputState>,
     pub theme: Entity<SelectState<Vec<String>>>,
     /// 主题下拉的事件订阅；表单丢弃时随之取消。
     pub theme_sub: Subscription,
@@ -40,8 +42,12 @@ pub struct SettingsForm {
 
 const DIALOG_W: f32 = 780.0;
 const NAV_W: f32 = 176.0;
-/// 弹窗内容固定总高度：切换页面时弹窗大小不变，超出部分页内滚动。
-const BODY_H: f32 = 520.0;
+/// 弹窗内容的固定总高度：切换页面时弹窗大小不变，超出部分页内滚动。
+/// 「模型」页的六个输入框（含附加请求参数）在这一高度下不用滚动就能看全；
+/// 窗口比它矮时（窗口最小高度 680）弹窗跟着收矮。
+const BODY_H: f32 = 640.0;
+/// 弹窗上下至少各留的空白。
+const BODY_MARGIN: f32 = 24.0;
 
 const THEME_OPTIONS: [&str; 3] = ["浅色", "深色", "跟随系统"];
 
@@ -68,6 +74,18 @@ fn new_input(
     masked: bool,
 ) -> Entity<InputState> {
     let state = cx.new(|cx| InputState::new(window, cx).masked(masked));
+    state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+    state
+}
+
+/// 带占位文字的输入框：留空时显示的例子就是可以照着填的内容。
+fn new_input_hinted(
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    value: &str,
+    hint: &str,
+) -> Entity<InputState> {
+    let state = cx.new(|cx| InputState::new(window, cx).placeholder(hint.to_string()));
     state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
     state
 }
@@ -122,6 +140,24 @@ fn field_row(
         )
         .child(control)
         .into_any_element()
+}
+
+/// 表单各项输入框里的原文（去掉首尾空白）：地址、模型、密钥、最大轮数、温度、附加请求参数。
+fn form_values(form: &SettingsForm, cx: &App) -> [String; 6] {
+    let text = |s: &Entity<InputState>| s.read(cx).value().trim().to_string();
+    [
+        text(&form.base_url),
+        text(&form.model),
+        text(&form.api_key),
+        text(&form.max_rounds),
+        text(&form.temperature),
+        text(&form.extra_body),
+    ]
+}
+
+/// 校验表单里的地址、模型、最大轮数、温度和附加请求参数（密钥不校验）。
+fn form_errors(values: &[String; 6]) -> ConfigErrors {
+    LlmConfig::validate(&values[0], &values[1], &values[3], &values[4], &values[5])
 }
 
 /// 分组卡片：圆角描边，行与行之间细线分隔。
@@ -252,8 +288,14 @@ impl Workspace {
         let model = new_input(window, cx, &cfg.model, false);
         let max_rounds = new_input(window, cx, &cfg.max_tool_rounds.to_string(), false);
         let temperature = new_input(window, cx, &format!("{:.2}", cfg.temperature), false);
+        let extra_body = new_input_hinted(
+            window,
+            cx,
+            &cfg.extra_body,
+            r#"例如 {"reasoning_effort":"none"}"#,
+        );
         // 保存时标出的错误不会一直留着：用户改了任意一项就重新校验
-        let change_subs = [&base_url, &model, &max_rounds, &temperature]
+        let change_subs = [&base_url, &model, &max_rounds, &temperature, &extra_body]
             .into_iter()
             .map(|state| {
                 cx.subscribe_in(state, window, |ws, _, ev: &InputEvent, _, cx| {
@@ -269,6 +311,7 @@ impl Workspace {
             api_key,
             max_rounds,
             temperature,
+            extra_body,
             theme,
             theme_sub,
             change_subs,
@@ -276,7 +319,11 @@ impl Workspace {
         });
         self.settings_page = SettingsPage::General;
         let entity = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
+            // 窗口不够高时弹窗跟着收矮，内容在页内滚动，不会探出窗口
+            let body_h = (f32::from(window.viewport_size().height) - 2.0 * BODY_MARGIN)
+                .min(BODY_H)
+                .max(320.0);
             dialog
                 .w(px(DIALOG_W))
                 .centered()
@@ -284,7 +331,7 @@ impl Workspace {
                 .keyboard(true)
                 .overlay_closable(true)
                 .close_button(true)
-                .child(render_settings(entity.clone(), cx))
+                .child(render_settings(entity.clone(), body_h, cx))
         });
         cx.notify();
     }
@@ -299,20 +346,15 @@ impl Workspace {
     /// 有填写错误时留在弹窗里，逐项标出错误，光标落到第一个出错的输入框。
     fn save_model_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.settings_form else { return };
-        let text = |s: &Entity<InputState>| s.read(cx).value().trim().to_string();
-        let (base_url, model, api_key, max_rounds, temperature) = (
-            text(&form.base_url),
-            text(&form.model),
-            text(&form.api_key),
-            text(&form.max_rounds),
-            text(&form.temperature),
-        );
-        let errors = LlmConfig::validate(&base_url, &model, &max_rounds, &temperature);
+        let values = form_values(form, cx);
+        let errors = form_errors(&values);
+        // 第一个出错的输入框（保存时把光标移过去）
         let first_invalid = [
             (&form.base_url, &errors.base_url),
             (&form.model, &errors.model),
             (&form.max_rounds, &errors.max_tool_rounds),
             (&form.temperature, &errors.temperature),
+            (&form.extra_body, &errors.extra_body),
         ]
         .into_iter()
         .find_map(|(state, error)| error.as_ref().map(|_| state.clone()));
@@ -325,6 +367,7 @@ impl Workspace {
             }
             return;
         }
+        let [base_url, model, api_key, max_rounds, temperature, extra_body] = values;
         let cfg = LlmConfig {
             // 两项数值已通过校验，解析失败只会出现在被环境变量改写之后，那时沿用默认值
             max_tool_rounds: max_rounds.parse().unwrap_or(200),
@@ -332,6 +375,7 @@ impl Workspace {
             base_url: base_url.trim_end_matches('/').to_string(),
             model,
             api_key,
+            extra_body,
         };
         let mut settings = Settings::load();
         settings.llm = cfg.clone();
@@ -351,13 +395,7 @@ impl Workspace {
         if form.errors.is_empty() {
             return;
         }
-        let text = |s: &Entity<InputState>| s.read(cx).value().trim().to_string();
-        let errors = LlmConfig::validate(
-            &text(&form.base_url),
-            &text(&form.model),
-            &text(&form.max_rounds),
-            &text(&form.temperature),
-        );
+        let errors = form_errors(&form_values(form, cx));
         if let Some(form) = self.settings_form.as_mut() {
             if form.errors != errors {
                 form.errors = errors;
@@ -367,7 +405,7 @@ impl Workspace {
     }
 }
 
-fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
+fn render_settings(entity: Entity<Workspace>, body_h: f32, cx: &App) -> impl IntoElement {
     let ws = entity.read(cx);
     let page_now = ws.settings_page;
     let show_files = ws.show_files;
@@ -451,6 +489,14 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
                         vec![
                             field("最大工具轮数", "一轮对话里最多执行多少次工具调用", errors.max_tool_rounds.as_deref(), "settings-max-rounds", &form.max_rounds, 120.0),
                             field("温度", "0 到 2，越高回答越发散", errors.temperature.as_deref(), "settings-temperature", &form.temperature, 120.0),
+                            field(
+                                "附加请求参数",
+                                "JSON 对象；留空表示不附加",
+                                errors.extra_body.as_deref(),
+                                "settings-extra-body",
+                                &form.extra_body,
+                                320.0,
+                            ),
                         ],
                         cx,
                     ),
@@ -516,7 +562,7 @@ fn render_settings(entity: Entity<Workspace>, cx: &App) -> impl IntoElement {
     // 总高度固定，内容多的页面在页内滚动，弹窗不随之变高。
     h_flex()
         .w_full()
-        .h(px(BODY_H))
+        .h(px(body_h))
         .items_stretch()
         .child(
             v_flex()

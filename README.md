@@ -16,7 +16,7 @@ Rust + [GPUI Kit](https://gpui-kit.com)（gpui-kit 1.0.0 / GPUI 0.3.0），目�
 
 ```bash
 cargo run        # 启动应用
-cargo test       # 99 个测试：几何性质、文档模型、造型、文件扫描、Agent 循环与限流重试、设计检查、导出
+cargo test       # 111 个测试：几何性质、文档模型、造型、文件扫描、Agent 循环、限流重试、思考进度、停止与请求日志、设计检查、导出
 ```
 
 ## 使用
@@ -86,7 +86,8 @@ onelogo --png 项目.onelogo.json logo.png 1024
 ### Agent 对话
 
 点击标题栏的**设置图标**（最小化按钮左边）打开设置弹窗：「模型」页填好模型地址、模型和 `api_key`，点「保存」立即生效，无需重启
-（地址要以 `http://` 或 `https://` 开头，模型名不能为空，工具轮数是正整数，温度在 0 到 2 之间；填错时会留在弹窗里，在对应输入框旁逐项提示）；「通用」页可选择浅色 / 深色 / 跟随系统外观。也可以手动编辑 `~/.onelogo/settings.json`：
+（地址要以 `http://` 或 `https://` 开头，模型名不能为空，工具轮数是正整数，温度在 0 到 2 之间，附加请求参数留空或是一个 JSON 对象；
+填错时会留在弹窗里，在对应输入框旁逐项提示）；「通用」页可选择浅色 / 深色 / 跟随系统外观。也可以手动编辑 `~/.onelogo/settings.json`：
 
 ```json
 {
@@ -95,6 +96,7 @@ onelogo --png 项目.onelogo.json logo.png 1024
   "api_key": "...",
   "max_tool_rounds": 200,
   "temperature": 0.6,
+  "extra_body": "",
   "workspaces": ["~/.onelogo/logos"],
   "show_files": true
 }
@@ -106,6 +108,16 @@ onelogo --png 项目.onelogo.json logo.png 1024
 - 设置、工作区记忆和会话历史默认都放在 `~/.onelogo`；设置环境变量 `ONELOGO_DATA_DIR` 可以把这个目录改到别处。
 - 模型返回 **429 限流**时自动重试 3 次：等待时间优先取响应头 `Retry-After`（上限 30 秒），否则按 1s / 2s / 4s 退避；
   重试进度在对话面板显示为灰字一行，重试耗尽才报错。
+- **附加请求参数**（`extra_body`）：一个 JSON 对象，原样并入每次请求体，用来填各接口特有的参数；
+  `model`、`messages`、`stream` 由应用决定，不会被它改写。最常见的是**关闭模型推理**——有的模型动笔前先在后台推理几万个 token，
+  一轮要等好几分钟：商汤 `sensenova-6.9-flash` 填 `{"reasoning_effort":"none"}` 或 `{"thinking":{"type":"disabled"}}` 即可关闭
+  （实测同一轮从 349 秒降到 5 秒；它的 `enable_thinking` 参数不生效），其他接口的参数名以其文档为准。
+- **思考进度**：模型在动笔前推理（`reasoning_content`）时，面板显示一行「正在思考…（已 N 字符）」并实时增长，不再是看着像卡住；
+  推理内容只用于显示进度，不进入对话历史。点「停止」立即断开请求，不用等模型把这一轮生成完。
+- **空回复**：模型既没有给文字也没有调用工具时（多半是接口在它输出前断开了连接），应用会提醒它接着做；
+  连续两次仍为空才明确报错，并指出请求日志的位置。
+- **请求日志**：每次请求在 `~/.onelogo/logs/llm.log` 里追加一行 JSON（时间、模型、状态码、响应头 / 首段推理 / 首段正文 / 首个工具调用
+  的时刻、总耗时、推理与正文的字数、工具调用数、token 用量、是否被停止、错误），不记对话内容和密钥。模型「慢」或「中断」时先看这里。
 
 **多对话并行**：每个 logo 一条独立对话；一条对话进行中可以切到别的 logo 继续发起/编辑，
 进行中的对话在后台继续跑（回合结束自动写回文件），切回来随时接管实时进度。
@@ -140,8 +152,9 @@ set_fill_color / set_background`、`move_shape / rotate_shape / scale_shape / re
 然后 `ONELOGO_BASE_URL=http://127.0.0.1:18765/v4 ONELOGO_API_KEY=x cargo run`。
 
 **脚本化界面检查**：`python scripts/ui_check.py` 用 gpui-kit 的 driver 驱动一个真实的窗口，对着假模型把关键操作自动走一遍：
-启动后的快捷键（`Ctrl+Shift+M`、`Ctrl+Shift+F`）、对话简易模式、一次完整的对话回合、`Ctrl+N`，
-以及设置弹窗的校验与保存，共 30 项，全过返回 0。它自己编译（`cargo build --features ui-driver`）、自己起假模型，
+启动后的快捷键（`Ctrl+Shift+M`、`Ctrl+Shift+F`）、对话简易模式、一次完整的对话回合（含模型推理时的思考进度和请求日志）、`Ctrl+N`，
+以及设置弹窗的校验与保存，共 39 项，全过返回 0。它自己编译（`cargo build --features ui-driver`）、自己起假模型
+（假模型在选定设计方向后的那一轮会先慢慢推理，环境变量 `FAKE_REASONING_PIECES` / `FAKE_REASONING_DELAY` 可调段数和间隔），
 并用 `ONELOGO_DATA_DIR` 指向 `target/ui-check/` 下的一个独立数据目录，不会读写你的 `~/.onelogo`。
 只能在 debug 构建里用；Windows 上 driver 不能截图，所以核对的是元素、状态和落盘的结果，外观仍要人工看。
 

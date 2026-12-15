@@ -13,6 +13,9 @@ pub struct LlmConfig {
     /// 一轮对话里最多执行多少次工具调用循环。
     pub max_tool_rounds: u32,
     pub temperature: f32,
+    /// 附加请求参数：一个 JSON 对象的文本，原样并入每次请求体，用来传各接口特有的参数
+    /// （例如关闭模型推理）。留空表示不附加。
+    pub extra_body: String,
 }
 
 impl Default for LlmConfig {
@@ -23,6 +26,7 @@ impl Default for LlmConfig {
             api_key: String::new(),
             max_tool_rounds: 200,
             temperature: 0.6,
+            extra_body: String::new(),
         }
     }
 }
@@ -60,13 +64,21 @@ impl LlmConfig {
         format!("{}/chat/completions", self.base_url)
     }
 
-    /// 校验设置弹窗里填写的模型地址、模型名、最大工具轮数和温度（都是输入框里的原文）。
-    /// 哪一项有问题就给出对应的提示；密钥不校验，可以留空改由环境变量提供。
+    /// 附加请求参数：留空或不是 JSON 对象时返回 `None`（填写错误由设置弹窗提示）。
+    pub fn extra_params(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        serde_json::from_str::<serde_json::Value>(self.extra_body.trim())
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+    }
+
+    /// 校验设置弹窗里填写的模型地址、模型名、最大工具轮数、温度和附加请求参数
+    /// （都是输入框里的原文）。哪一项有问题就给出对应的提示；密钥不校验，可以留空改由环境变量提供。
     pub fn validate(
         base_url: &str,
         model: &str,
         max_tool_rounds: &str,
         temperature: &str,
+        extra_body: &str,
     ) -> ConfigErrors {
         let url = base_url.trim();
         let after_scheme = ["http://", "https://"].iter().find_map(|scheme| {
@@ -93,11 +105,17 @@ impl LlmConfig {
             .trim()
             .parse::<f32>()
             .is_ok_and(|t| (0.0..=2.0).contains(&t));
+        let extra = extra_body.trim();
+        let is_object = serde_json::from_str::<serde_json::Value>(extra).is_ok_and(|v| v.is_object());
         ConfigErrors {
             base_url,
             model: problem_if(model.trim().is_empty(), "请填写模型名称"),
             max_tool_rounds: problem_if(!rounds_ok, "请输入大于 0 的整数"),
             temperature: problem_if(!temperature_ok, "请输入 0 到 2 之间的数字"),
+            extra_body: problem_if(
+                !extra.is_empty() && !is_object,
+                "需要是一个 JSON 对象，例如 {\"reasoning_effort\":\"none\"}；留空表示不附加",
+            ),
         }
     }
 }
@@ -109,6 +127,7 @@ pub struct ConfigErrors {
     pub model: Option<String>,
     pub max_tool_rounds: Option<String>,
     pub temperature: Option<String>,
+    pub extra_body: Option<String>,
 }
 
 impl ConfigErrors {
@@ -117,6 +136,7 @@ impl ConfigErrors {
             && self.model.is_none()
             && self.max_tool_rounds.is_none()
             && self.temperature.is_none()
+            && self.extra_body.is_none()
     }
 }
 

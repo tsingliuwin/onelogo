@@ -1,14 +1,27 @@
 """本地假模型服务：按脚本返回 OpenAI 兼容的 SSE 流，用于无 API key 时联调 Agent 面板。
 用法：python scripts/fake_llm.py [port]
+
+选定设计方向后的那一轮，动笔之前会像真实模型那样先慢慢吐出一段推理（reasoning_content），
+用来检查面板上的思考进度。段数和间隔可用环境变量 FAKE_REASONING_PIECES / FAKE_REASONING_DELAY 调。
 """
-import json, sys
+import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18765
 STATE = {"n": 0}
+REASONING_PIECES = int(os.environ.get("FAKE_REASONING_PIECES", "16"))
+REASONING_DELAY = float(os.environ.get("FAKE_REASONING_DELAY", "0.15"))
+REASONING = (
+    "先确定比例关系：主体占画面的三分之二，陪衬从右侧探出，留出呼吸的空间。"
+    "然后安排三个层次：外轮廓决定第一眼的重心，中间的分割线做出动势，最小的元素收在视觉中心。"
+    "颜色从浅到深只取两阶，先画黑白剪影，检查通过之后再上色。"
+)
 
 def sse(obj):
     return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8")
+
+def reasoning_piece(i):
+    return REASONING[(i * 20) % len(REASONING): (i * 20) % len(REASONING) + 20]
 
 def tool_call_stream(call_id, name, args):
     chunks = [
@@ -71,9 +84,19 @@ class H(BaseHTTPRequestHandler):
             STATE["n"] = 0
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
+        if n == 1:
+            # 先慢慢推理：一段一段地写出并立即发出（不给 Content-Length，连接关闭表示结束）
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for i in range(REASONING_PIECES):
+                self.wfile.write(sse({"choices": [{"delta": {"reasoning_content": reasoning_piece(i)}, "finish_reason": None}]}))
+                self.wfile.flush()
+                time.sleep(REASONING_DELAY)
+            self.wfile.write(out)
+        else:
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
 
 if __name__ == "__main__":
     print(f"fake llm on http://127.0.0.1:{PORT}/v4/chat/completions", flush=True)

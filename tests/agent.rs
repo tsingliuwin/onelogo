@@ -1,10 +1,12 @@
 use onelogo::agent::config::LlmConfig;
-use onelogo::agent::llm::{self, LlmEvent, Message, ToolCall};
-use onelogo::agent::session::{self, AgentEvent, TurnInput};
+use onelogo::agent::llm::{self, AssistantTurn, LlmEvent, Message, ToolCall};
+use onelogo::agent::session::{self, AgentEvent, TurnInput, NUDGE};
 use onelogo::agent::tools;
 use onelogo::model::{Document, ShapeKind};
 use serde_json::{json, Value};
-use std::sync::atomic::AtomicBool;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 fn sse(chunks: &[Value]) -> String {
     let mut s = String::new();
@@ -1051,7 +1053,10 @@ fn rate_limit_retries_then_succeeds() {
         &[Message::user("hi")],
         &json!([]),
         &mut |ev| events.push(ev),
-        &hook,
+        &llm::RequestOptions {
+            hook: Some(&hook),
+            ..Default::default()
+        },
     )
     .unwrap();
     handle.join().unwrap();
@@ -1070,7 +1075,10 @@ fn rate_limit_gives_up_after_three_retries() {
         &[Message::user("hi")],
         &json!([]),
         &mut |_ev| {},
-        &hook,
+        &llm::RequestOptions {
+            hook: Some(&hook),
+            ..Default::default()
+        },
     )
     .unwrap_err();
     handle.join().unwrap();
@@ -1524,50 +1532,476 @@ fn a_new_design_is_polished_before_it_is_delivered() {
 
 #[test]
 fn settings_form_validation_names_each_invalid_field() {
-    let none = LlmConfig::validate("", "", "", "");
+    // 这一组用例不涉及附加请求参数（第五项），统一传空串
+    let check = |url: &str, model: &str, rounds: &str, temperature: &str| {
+        LlmConfig::validate(url, model, rounds, temperature, "")
+    };
+    let none = check("", "", "", "");
     assert!(none.base_url.is_some());
     assert!(none.model.is_some());
     assert!(none.max_tool_rounds.is_some());
     assert!(none.temperature.is_some());
+    assert!(none.extra_body.is_none(), "附加请求参数留空不算错");
 
     // 前后空白、地址末尾的斜杠、大写的协议头都不算错；边界值 0 和 2 有效
-    let ok = LlmConfig::validate(
-        " HTTPS://open.bigmodel.cn/api/paas/v4/ ",
-        " glm-5.3 ",
-        "1",
-        " 2 ",
-    );
+    let ok = check(" HTTPS://open.bigmodel.cn/api/paas/v4/ ", " glm-5.3 ", "1", " 2 ");
     assert!(ok.is_empty(), "{ok:?}");
-    assert!(LlmConfig::validate("http://127.0.0.1:18765/v4", "m", "4294967295", "0").is_empty());
+    assert!(check("http://127.0.0.1:18765/v4", "m", "4294967295", "0").is_empty());
 
-    let bad = LlmConfig::validate("ftp://example.com/v4", "glm", "0", "2.5");
+    let bad = check("ftp://example.com/v4", "glm", "0", "2.5");
     assert_eq!(bad.base_url.as_deref(), Some("地址需要以 http:// 或 https:// 开头"));
     assert_eq!(bad.model, None);
     assert_eq!(bad.max_tool_rounds.as_deref(), Some("请输入大于 0 的整数"));
     assert_eq!(bad.temperature.as_deref(), Some("请输入 0 到 2 之间的数字"));
 
+    assert_eq!(check("", "glm", "1", "0").base_url.as_deref(), Some("请填写模型地址"));
     assert_eq!(
-        LlmConfig::validate("", "glm", "1", "0").base_url.as_deref(),
-        Some("请填写模型地址")
-    );
-    assert_eq!(
-        LlmConfig::validate("https:///v4", "glm", "1", "0").base_url.as_deref(),
+        check("https:///v4", "glm", "1", "0").base_url.as_deref(),
         Some("地址不完整，缺少主机名")
     );
-    assert_eq!(
-        LlmConfig::validate("http://h/v4", "  ", "1", "0").model.as_deref(),
-        Some("请填写模型名称")
-    );
+    assert_eq!(check("http://h/v4", "  ", "1", "0").model.as_deref(), Some("请填写模型名称"));
     for rounds in ["abc", "1.5", "-1", "4294967296"] {
-        assert!(
-            LlmConfig::validate("http://h/v4", "m", rounds, "0").max_tool_rounds.is_some(),
-            "{rounds}"
-        );
+        assert!(check("http://h/v4", "m", rounds, "0").max_tool_rounds.is_some(), "{rounds}");
     }
     for temperature in ["abc", "-0.1", "2.01", "inf", "nan"] {
-        assert!(
-            LlmConfig::validate("http://h/v4", "m", "1", temperature).temperature.is_some(),
-            "{temperature}"
-        );
+        assert!(check("http://h/v4", "m", "1", temperature).temperature.is_some(), "{temperature}");
     }
+
+    // 附加请求参数：必须是 JSON 对象；留空或只有空白表示不附加
+    let extra = |text: &str| LlmConfig::validate("http://h/v4", "m", "1", "0", text).extra_body;
+    assert_eq!(extra("   "), None);
+    assert_eq!(extra(r#" {"reasoning_effort":"none"} "#), None);
+    assert_eq!(extra(r#"{"thinking":{"type":"disabled"}}"#), None);
+    for invalid in [r#"{"a":""#, "[1,2]", "\"text\"", "reasoning_effort=none"] {
+        assert!(extra(invalid).is_some(), "{invalid}");
+    }
+}
+
+/// 空回复的一个回合：既没有文字，也没有工具调用。
+fn empty_round() -> Vec<LlmEvent> {
+    vec![LlmEvent::Done(AssistantTurn {
+        text: String::new(),
+        tool_calls: vec![],
+    })]
+}
+
+fn text_round(text: &str) -> Vec<LlmEvent> {
+    vec![
+        LlmEvent::Delta(text.into()),
+        LlmEvent::Done(AssistantTurn {
+            text: text.into(),
+            tool_calls: vec![],
+        }),
+    ]
+}
+
+/// 在独立线程上跑一个回合，收集全部事件。
+fn run_events(
+    script: Vec<Vec<LlmEvent>>,
+    input: TurnInput,
+    cancel: Arc<AtomicBool>,
+) -> Vec<AgentEvent> {
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let doc = Document::new(Default::default());
+    let handle = std::thread::spawn(move || {
+        session::run_turn(&LlmConfig::default(), input, doc, &tx, &scripted(script), &cancel);
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    events
+}
+
+#[test]
+fn empty_reply_is_nudged_once_then_reported() {
+    // 第一次空回复：提醒模型继续，回合接着走完；空的那条不进对话历史
+    let events = run_events(
+        vec![empty_round(), text_round("接着做")],
+        TurnInput { user_message: "画一个圆".into(), ..Default::default() },
+        Arc::new(AtomicBool::new(false)),
+    );
+    assert_eq!(
+        events.iter().find_map(|e| match e {
+            AgentEvent::Notice(note) => Some(note.as_str()),
+            _ => None,
+        }),
+        Some("模型返回了空回复，请它继续")
+    );
+    let Some(AgentEvent::Done { messages, cancelled, .. }) = events.last() else {
+        panic!("回合应正常结束：{events:?}");
+    };
+    assert!(!cancelled);
+    // system, user, user(提醒), assistant
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[2].role, "user");
+    assert!(messages[2].content.starts_with(NUDGE));
+    assert_eq!(messages[3].content, "接着做");
+
+    // 提醒之后仍然为空：明确报错，不再无声结束，也不再继续请求
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    let counting = move |cfg: &LlmConfig, m: &[Message], t: &Value, sink: &mut dyn FnMut(LlmEvent)| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        scripted(vec![empty_round(), empty_round()])(cfg, m, t, sink)
+    };
+    let doc = Document::new(Default::default());
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput { user_message: "画一个圆".into(), ..Default::default() },
+            doc,
+            &tx,
+            &counting,
+            &AtomicBool::new(false),
+        );
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 2, "提醒一次之后不再请求");
+    let Some(AgentEvent::Error(err)) = events.last() else {
+        panic!("第二次空回复应报错：{events:?}");
+    };
+    assert!(err.contains("连续返回空回复"), "{err}");
+    assert!(err.contains("llm.log"), "错误里给出请求日志的位置：{err}");
+}
+
+#[test]
+fn stopping_mid_stream_ends_the_turn_and_completes_tool_results() {
+    // 流中执行了 c1 之后被停止：c2、c3 没有执行。历史里每次调用都要有对应的结果
+    //（严格的接口会拒绝没有结果的工具调用），回合按「已停止」收尾而不是出错
+    let c1 = ToolCall::new("c1", "add_circle", r#"{"x":512,"y":512,"r":300}"#);
+    let c2 = ToolCall::new("c2", "add_rect", r#"{"x":100,"y":100,"w":80,"h":80}"#);
+    let c3 = ToolCall::new("c3", "add_line", r#"{"x1":0,"y1":0,"x2":1024,"y2":1024}"#);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let (a, b, c) = (c1.clone(), c2.clone(), c3.clone());
+    let request = move |_: &LlmConfig, _: &[Message], _: &Value, sink: &mut dyn FnMut(LlmEvent)| {
+        sink(LlmEvent::ToolReady(a.clone()));
+        flag.store(true, Ordering::SeqCst);
+        sink(LlmEvent::Done(AssistantTurn {
+            text: "画三个图形".into(),
+            tool_calls: vec![a.clone(), b.clone(), c.clone()],
+        }));
+        Ok(())
+    };
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let doc = Document::new(Default::default());
+    let cancel_for_turn = cancel.clone();
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput { user_message: "画三个图形".into(), ..Default::default() },
+            doc,
+            &tx,
+            &request,
+            &cancel_for_turn,
+        );
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error(_))), "{events:?}");
+    assert_eq!(
+        events.iter().filter(|e| matches!(e, AgentEvent::ToolStart { .. })).count(),
+        1,
+        "只有停止之前的 c1 被执行"
+    );
+    let Some(AgentEvent::Done { messages, cancelled: true, .. }) = events.last() else {
+        panic!("应按已停止收尾：{events:?}");
+    };
+    // system, user, assistant(3 calls), tool c1, tool c2, tool c3
+    assert_eq!(messages.len(), 6);
+    let results: Vec<Value> = messages[3..]
+        .iter()
+        .map(|m| serde_json::from_str(&m.content).unwrap())
+        .collect();
+    assert!(results[0].get("error").is_none(), "c1 执行成功：{}", results[0]);
+    for (name, result) in [("c2", &results[1]), ("c3", &results[2])] {
+        assert_eq!(result["stopped"], true, "{name} 没有执行，应补上已停止的结果");
+        assert!(messages.iter().any(|m| m.tool_call_id.as_deref() == Some(name)));
+    }
+    assert_eq!(
+        session::summarize(&results[1]),
+        "已停止，没有执行",
+        "面板里显示成「已停止」，而不是错误"
+    );
+}
+
+#[test]
+fn request_cancelled_by_stop_is_not_an_error() {
+    // 请求层被停止后返回 Err：回合按「已停止」收尾，不在面板里报错
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let doc = Document::new(Default::default());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput { user_message: "画一个圆".into(), ..Default::default() },
+            doc,
+            &tx,
+            &move |_: &LlmConfig, _: &[Message], _: &Value, _: &mut dyn FnMut(LlmEvent)| {
+                flag.store(true, Ordering::SeqCst);
+                Err(llm::CANCELLED.to_string())
+            },
+            &cancel,
+        );
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(matches!(events.last(), Some(AgentEvent::Done { cancelled: true, .. })), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error(_))));
+}
+
+#[test]
+fn reasoning_streams_report_thinking_progress() {
+    // 推理增量不进对话历史，只变成思考进度；密集的增量按时间节流（第一段立即报告）
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let doc = Document::new(Default::default());
+    let handle = std::thread::spawn(move || {
+        session::run_turn(
+            &LlmConfig::default(),
+            TurnInput { user_message: "画一个圆".into(), ..Default::default() },
+            doc,
+            &tx,
+            &scripted(vec![vec![
+                LlmEvent::Reasoning("先想".into()),
+                LlmEvent::Reasoning("一想构图".into()),
+                LlmEvent::Reasoning("。".into()),
+                LlmEvent::Delta("好了".into()),
+                LlmEvent::Done(AssistantTurn { text: "好了".into(), tool_calls: vec![] }),
+            ]]),
+            &AtomicBool::new(false),
+        );
+    });
+    handle.join().unwrap();
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    let progress: Vec<usize> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Thinking(chars) => Some(*chars),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress.len(), 1, "同一时刻的增量只报一次：{progress:?}");
+    assert_eq!(progress[0], 2, "报告的是到那一刻的累计字数");
+    assert!(progress.windows(2).all(|w| w[0] <= w[1]));
+    let Some(AgentEvent::Done { messages, .. }) = events.last() else {
+        panic!("no done");
+    };
+    assert_eq!(messages.last().unwrap().content, "好了");
+    // 系统提示词是应用写的，这里只看对话消息
+    assert!(
+        messages.iter().skip(1).all(|m| !m.content.contains("先想")),
+        "推理不进对话历史"
+    );
+}
+
+#[test]
+fn reasoning_deltas_are_separate_events_with_usage_and_finish() {
+    let text = sse(&[
+        json!({"choices":[{"delta":{"reasoning_content":"先想"},"finish_reason":null}],"usage":null}),
+        json!({"choices":[{"delta":{"reasoning":"一想"},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{"content":"好了"},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{"content":"！"},"finish_reason":"stop"}]}),
+        json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":7,"completion_tokens_details":{"reasoning_tokens":5}}}),
+    ]);
+    let mut state = llm::StreamState::default();
+    let mut events = Vec::new();
+    for line in text.lines() {
+        if let Some(data) = line.strip_prefix("data:") {
+            events.extend(state.feed(data).unwrap());
+        }
+    }
+    assert_eq!(
+        events,
+        vec![
+            LlmEvent::Reasoning("先想".into()),
+            LlmEvent::Reasoning("一想".into()),
+            LlmEvent::Delta("好了".into()),
+            LlmEvent::Delta("！".into()),
+            LlmEvent::Done(AssistantTurn {
+                text: "好了！".into(),
+                tool_calls: vec![],
+            }),
+        ]
+    );
+    let (finish, usage) = state.outcome();
+    assert_eq!(finish, Some("stop"));
+    assert_eq!(usage.unwrap()["completion_tokens"], 7);
+    // 整条流解析完：推理不混进回复文字
+    let events = llm::parse_sse(&text).unwrap();
+    let Some(LlmEvent::Done(turn)) = events.last() else {
+        panic!("no done");
+    };
+    assert_eq!(turn.text, "好了！");
+}
+
+#[test]
+fn extra_params_merge_into_the_request_body() {
+    let mut cfg = LlmConfig::default();
+    cfg.extra_body = r#" {"reasoning_effort":"none","top_k":5,"model":"别的","stream":false,"messages":[]} "#.into();
+    let msgs = vec![Message::system("s"), Message::user("hi")];
+    let body = llm::build_request(&cfg, &msgs, &json!([]));
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(body["top_k"], 5);
+    // 这几项由应用决定，附加参数改不了
+    assert_eq!(body["model"], cfg.model);
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+
+    // 留空，或者填的不是 JSON 对象：什么都不附加
+    for ignored in ["", "  ", "[1]", "not json", "\"x\""] {
+        cfg.extra_body = ignored.into();
+        assert_eq!(llm::build_request(&cfg, &msgs, &json!([])), llm::build_request(&LlmConfig::default(), &msgs, &json!([])));
+        assert!(cfg.extra_params().is_none());
+    }
+    cfg.extra_body = r#"{"thinking":{"type":"disabled"}}"#.into();
+    assert_eq!(
+        llm::build_request(&cfg, &msgs, &json!([]))["thinking"],
+        json!({"type": "disabled"})
+    );
+}
+
+/// 临时日志文件（每个测试一个独立的名字，互不干扰）。
+fn temp_log(name: &str) -> PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("onelogo-llm-log-{name}-{unique}.jsonl"))
+}
+
+/// 读出日志文件里的全部记录并删掉文件。
+fn read_log(path: &PathBuf) -> Vec<Value> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let _ = std::fs::remove_file(path);
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("每行是一条合法的 JSON"))
+        .collect()
+}
+
+#[test]
+fn request_log_records_timing_counts_and_usage() {
+    let body = sse(&[
+        json!({"choices":[{"delta":{"reasoning_content":"想想"},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}],"usage":null}),
+        json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":9,"completion_tokens_details":{"reasoning_tokens":4}}}),
+    ]);
+    let (url, handle) = serve(vec![(200, "", body)]);
+    let mut cfg = LlmConfig::default();
+    cfg.base_url = url.clone();    let path = temp_log("ok");
+    let mut events = Vec::new();
+    llm::request_blocking_with_hook(
+        &cfg,
+        &[Message::user("秘密的对话内容")],
+        &json!([]),
+        &mut |ev| events.push(ev),
+        &llm::RequestOptions {
+            log: Some(&path),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    handle.join().unwrap();
+    assert!(matches!(events.last(), Some(LlmEvent::Done(_))));
+    let records = read_log(&path);
+    assert_eq!(records.len(), 1, "每次请求一行");
+    let record = &records[0];
+    assert_eq!(record["status"], 200);
+    assert_eq!(record["model"], cfg.model);
+    assert_eq!(record["host"], url.trim_start_matches("http://"));
+    assert_eq!(record["messages"], 1);
+    assert_eq!(record["reasoning_chars"], 2);
+    assert_eq!(record["text_chars"], 1);
+    assert_eq!(record["tool_calls"], 0);
+    assert_eq!(record["finish"], "stop");
+    assert_eq!(record["prompt_tokens"], 11);
+    assert_eq!(record["completion_tokens"], 9);
+    assert_eq!(record["reasoning_tokens"], 4);
+    assert_eq!(record["aborted"], false);
+    assert!(record["error"].is_null());
+    // 各阶段时刻：响应头不晚于第一段推理，推理不晚于第一段正文，都不超过总耗时
+    let at = |key: &str| record[key].as_f64().expect(key);
+    assert!(at("headers_s") <= at("reasoning_s"));
+    assert!(at("reasoning_s") <= at("text_s"));
+    assert!(at("text_s") <= at("total_s"));
+    // 日志只记观测数据，不记对话内容
+    assert!(
+        !serde_json::to_string(&records).unwrap().contains("秘密的对话内容"),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn request_log_records_failures_without_the_key() {
+    // 接口报错时在响应里回显了请求带的 key：返回的错误和日志里都要去掉
+    let (url, handle) = serve(vec![(500, "", "bad key sk-test-secret-123".into())]);
+    let mut cfg = LlmConfig::default();
+    cfg.base_url = url;
+    cfg.api_key = "sk-test-secret-123".into();
+    let path = temp_log("err");
+    let err = llm::request_blocking_with_hook(
+        &cfg,
+        &[Message::user("x")],
+        &json!([]),
+        &mut |_ev| {},
+        &llm::RequestOptions {
+            log: Some(&path),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    handle.join().unwrap();
+    assert!(err.contains("500"), "{err}");
+    assert!(!err.contains("sk-test-secret-123"), "{err}");
+    let records = read_log(&path);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["status"], 500);
+    assert!(records[0]["error"].as_str().unwrap().contains("<key>"));
+    assert!(!serde_json::to_string(&records).unwrap().contains("sk-test-secret-123"));
+}
+
+#[test]
+fn stop_flag_disconnects_the_request() {
+    // 停止标志已置位：读到第一行数据就断开，返回「已停止」，不交给界面任何事件
+    let body = sse(&[json!({"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]})]);
+    let (url, handle) = serve(vec![(200, "", body)]);
+    let mut cfg = LlmConfig::default();
+    cfg.base_url = url;
+    let path = temp_log("abort");
+    let stop = AtomicBool::new(true);
+    let mut events = Vec::new();
+    let err = llm::request_blocking_with_hook(
+        &cfg,
+        &[Message::user("x")],
+        &json!([]),
+        &mut |ev| events.push(ev),
+        &llm::RequestOptions {
+            cancel: Some(&stop),
+            log: Some(&path),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(err, llm::CANCELLED);
+    assert!(events.is_empty(), "{events:?}");
+    let records = read_log(&path);
+    assert_eq!(records[0]["aborted"], true);
+    assert_eq!(records[0]["status"], 200);
 }
