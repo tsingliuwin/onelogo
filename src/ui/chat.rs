@@ -3,6 +3,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, Textarea};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, FocusableExt, Icon, Selectable, Sizable, WindowExt};
@@ -697,12 +698,33 @@ impl Workspace {
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(icon).xsmall().text_color(color).flex_shrink_0())
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(name.clone()))
+                    // 名称、摘要、参数都能选中复制（和消息正文一样）；每项一个带序号的 id，同一条对话里才不会重名
+                    .child(
+                        Label::new(name.clone())
+                            .id(ElementId::NamedInteger("chat-tool-name".into(), idx as u64))
+                            .selectable(true)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground),
+                    )
                     .when(!summary.is_empty(), |d| {
-                        d.child(div().min_w_0().text_color(color).child(summary.clone()))
+                        d.child(
+                            Label::new(summary.clone())
+                                .id(ElementId::NamedInteger("chat-tool-summary".into(), idx as u64))
+                                .selectable(true)
+                                .min_w_0()
+                                .text_color(color),
+                        )
                     })
                     // 没有参数的调用不显示空的 {}
-                    .when(args != "{}", |d| d.child(div().min_w_0().text_ellipsis().child(args.clone())))
+                    .when(args != "{}", |d| {
+                        d.child(
+                            Label::new(args.clone())
+                                .id(ElementId::NamedInteger("chat-tool-args".into(), idx as u64))
+                                .selectable(true)
+                                .min_w_0()
+                                .text_ellipsis(),
+                        )
+                    })
                     .into_any_element()
             }
             ChatItem::Error(e) => h_flex()
@@ -723,7 +745,12 @@ impl Workspace {
                 .bg(theme.background)
                 .text_xs()
                 .text_color(theme.foreground)
-                .child(text.clone())
+                // 整段设计方向可以选中复制
+                .child(
+                    Label::new(text.clone())
+                        .id(ElementId::NamedInteger("chat-direction".into(), idx as u64))
+                        .selectable(true),
+                )
                 .into_any_element(),
             ChatItem::Notice(note) => h_flex()
                 .items_start()
