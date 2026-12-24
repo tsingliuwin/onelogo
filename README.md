@@ -6,11 +6,11 @@
 它们的交错自动把画板切分成许多**区域**，点选区域填色就得到一个几何 logo。
 内置 Agent 对话面板：说出需求，模型通过工具调用在画布上构图、填色，你能看到它每一步在做什么。
 
-Rust + [GPUI Kit](https://gpui-kit.com)（gpui-kit 1.0.0 / GPUI 0.3.0），目前面向 Windows。
+Rust + [GPUI Kit](https://gpui-kit.com)（gpui-kit 1.1.0 / GPUI 0.3.0），目前面向 Windows。
 
 ## 环境要求
 
-- Rust **1.100.0**（仓库里的 `rust-toolchain.toml` 已固定；gpui-kit 1.0.0 在这条工具链上编译验证）
+- Rust **1.100.0**（仓库里的 `rust-toolchain.toml` 已固定；gpui-kit 1.1.0 在这条工具链上编译验证）
 - Visual Studio 2022 Build Tools（Desktop development with C++）、Windows SDK、CMake（gpui-kit 官方要求 Rust ≥ 1.92 + MSVC + CMake）
 - 首次编译约 5 分钟（依赖树约 800 个包）
 
