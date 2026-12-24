@@ -132,6 +132,9 @@ pub struct Workspace {
     pub renaming: Option<PathBuf>,
     pub rename_input: Option<Entity<InputState>>,
     pub rename_sub: Option<Subscription>,
+    // ----- 文件面板 -----
+    /// 工作区行的右键菜单正打开着：期间这一行不挂路径提示（见 `render_ws_root`）。
+    pub ws_menu_open: bool,
     // ----- Agent 对话 -----
     pub cfg: LlmConfig,
     pub cfg_path: Option<PathBuf>,
@@ -262,6 +265,7 @@ impl Workspace {
             renaming: None,
             rename_input: None,
             rename_sub: None,
+            ws_menu_open: false,
             settings_page: crate::ui::settings_dialog::SettingsPage::Model,
             settings_form: None,
             update_state: Default::default(),

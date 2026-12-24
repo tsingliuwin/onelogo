@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -725,8 +725,11 @@ impl Workspace {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_ellipsis()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    // 完整路径；右键菜单打开期间不挂（原因见下面 context_menu 处）
+                    .when(!self.ws_menu_open, move |label| {
+                        label.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                        })
                     })
                     .child(label),
             )
@@ -745,7 +748,23 @@ impl Workspace {
                     .into_any_element()],
             ))
             // 右键菜单：新建分组 / 新建工作区 / 刷新 / 删除工作区（删除只从面板移除，不动文件）
-            .context_menu(move |menu, _window, _cx| {
+            .context_menu(move |menu, window, cx: &mut Context<PopupMenu>| {
+                // 菜单打开期间不挂这一行的路径提示：菜单盖在行上时指针仍然算悬停，
+                // 提示的延迟显示会把它弹到菜单第一项上面。菜单收起时它发 DismissEvent，届时恢复。
+                let menu_entity = cx.entity();
+                let dismiss_entity = entity.clone();
+                entity.update(cx, |ws, cx| {
+                    ws.ws_menu_open = true;
+                    cx.notify();
+                });
+                window
+                    .subscribe(&menu_entity, cx, move |_, _: &DismissEvent, _, cx| {
+                        dismiss_entity.update(cx, |ws, cx| {
+                            ws.ws_menu_open = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
                 let group_entity = entity.clone();
                 let add_entity = entity.clone();
                 let refresh_entity = entity.clone();

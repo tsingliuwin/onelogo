@@ -331,9 +331,27 @@ impl Workspace {
                 .keyboard(true)
                 .overlay_closable(true)
                 .close_button(true)
+                // 弹窗里的回车就是它的「确认」：模型页等同于点「保存」，其他页只是关窗
+                .on_ok({
+                    let entity = entity.clone();
+                    move |_, window, cx| {
+                        entity.update(cx, |ws, cx| ws.settings_confirm(window, cx));
+                        false
+                    }
+                })
                 .child(render_settings(entity.clone(), body_h, cx))
         });
         cx.notify();
+    }
+
+    /// 回车确认：模型页走「保存」（有填写错误就留在弹窗里逐项标出）；其他页没有要保存的内容，只是关窗。
+    /// 关窗由这两个方法自己完成，所以告诉弹窗不必再关（见 `open_settings` 的 `on_ok`）。
+    fn settings_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_page == SettingsPage::Model {
+            self.save_model_settings(window, cx);
+        } else {
+            self.close_settings(window, cx);
+        }
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

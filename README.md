@@ -152,11 +152,13 @@ set_fill_color / set_background`、`move_shape / rotate_shape / scale_shape / re
 然后 `ONELOGO_BASE_URL=http://127.0.0.1:18765/v4 ONELOGO_API_KEY=x cargo run`。
 
 **脚本化界面检查**：`python scripts/ui_check.py` 用 gpui-kit 的 driver 驱动一个真实的窗口，对着假模型把关键操作自动走一遍：
-启动后的快捷键（`Ctrl+Shift+M`、`Ctrl+Shift+F`）、对话简易模式、一次完整的对话回合（含模型推理时的思考进度和请求日志）、`Ctrl+N`，
-以及设置弹窗的校验与保存，共 39 项，全过返回 0。它自己编译（`cargo build --features ui-driver`）、自己起假模型
+启动后的快捷键（`Ctrl+Shift+M`、`Ctrl+Shift+F`）、工作区行的右键菜单、对话简易模式、一次完整的对话回合（含模型推理时的思考进度和请求日志）、`Ctrl+N`，
+以及设置弹窗的校验、保存和回车确认，共 43 项，全过返回 0。它自己编译（`cargo build --features ui-driver`）、自己起假模型
 （假模型在选定设计方向后的那一轮会先慢慢推理，环境变量 `FAKE_REASONING_PIECES` / `FAKE_REASONING_DELAY` 可调段数和间隔），
 并用 `ONELOGO_DATA_DIR` 指向 `target/ui-check/` 下的一个独立数据目录，不会读写你的 `~/.onelogo`。
-只能在 debug 构建里用；Windows 上 driver 不能截图，所以核对的是元素、状态和落盘的结果，外观仍要人工看。
+driver 默认只在 debug 构建里启动；这里核对的是元素、状态和落盘的结果。加 `--shots` 会顺手把 15 个关键界面截图存到 `target/ui-check/shots/`：
+升级 gpui-kit、重构界面之后打开看一眼，确认没有错位、遮挡、裁切（外观有点变化是正常的，脚本不拿截图做判断）。
+被 driver 驱动时窗口不抢前台，检查期间可以照常使用这台机器，只是别把鼠标停在测试窗口上。
 
 ### 设计方法
 
